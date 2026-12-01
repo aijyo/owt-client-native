@@ -27,6 +27,7 @@
 #include "owt/base/framegeneratorinterface.h"
 #include "owt/base/videoencoderinterface.h"
 #include "talk/owt/sdk/base/encodedstreamproviderwrapper.h"
+#include "rtc_base/checks.h"
 
 namespace owt {
 namespace base {
@@ -48,7 +49,18 @@ class CustomizedFramesCapturer : public webrtc::VideoCaptureModule, public Encod
 
   // Override virtual methods of parent class VideoCaptureModule.
   virtual void RegisterCaptureDataCallback(
-      rtc::VideoSinkInterface<webrtc::VideoFrame>* dataCallback) override;
+      webrtc::VideoSinkInterface<webrtc::VideoFrame>* dataCallback) override;
+  // M151 added this overload, for capture sources that can hand out undecoded
+  // frames (modules/video_capture/raw_video_sink_interface.h). It is pure
+  // virtual, so it must be implemented or the class stays abstract.
+  // CustomizedFramesCapturer always delivers a decoded webrtc::VideoFrame
+  // through the overload above, so a raw sink would silently receive nothing.
+  virtual void RegisterCaptureDataCallback(
+      webrtc::RawVideoSinkInterface* /*dataCallback*/) override {
+    RTC_DCHECK_NOTREACHED()
+        << "CustomizedFramesCapturer produces decoded frames only; register a "
+           "VideoSinkInterface<VideoFrame> instead.";
+  }
   virtual void DeRegisterCaptureDataCallback() override;
   virtual int32_t StartCapture(
       const webrtc::VideoCaptureCapability& capability) override;
@@ -85,7 +97,7 @@ class CustomizedFramesCapturer : public webrtc::VideoCaptureModule, public Encod
   class CustomizedFramesThread;  // Forward declaration, defined in .cc.
   int I420DataSize(int height, int stride_y, int stride_u, int stride_v);
 
-  rtc::VideoSinkInterface<webrtc::VideoFrame>* data_callback_;
+  webrtc::VideoSinkInterface<webrtc::VideoFrame>* data_callback_;
   std::unique_ptr<VideoFrameGeneratorInterface> frame_generator_;
   std::shared_ptr<EncodedStreamProvider> encoder_;
   std::unique_ptr<CustomizedFramesThread> frames_generator_thread_;
@@ -96,7 +108,7 @@ class CustomizedFramesCapturer : public webrtc::VideoCaptureModule, public Encod
   bool capture_started_ = false;
   VideoFrameGeneratorInterface::VideoFrameCodec frame_type_;
   uint32_t frame_buffer_capacity_;
-  rtc::scoped_refptr<webrtc::I420Buffer>
+  webrtc::scoped_refptr<webrtc::I420Buffer>
       frame_buffer_;  // Reuseable buffer for video frames.
 
   webrtc::Mutex lock_;

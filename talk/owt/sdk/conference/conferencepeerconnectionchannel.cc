@@ -11,9 +11,8 @@
 #include "talk/owt/sdk/base/sdputils.h"
 #include "talk/owt/sdk/include/cpp/owt/conference/remotemixedstream.h"
 #include "webrtc/rtc_base/logging.h"
-#include "webrtc/rtc_base/task_queue.h"
-#include "webrtc/system_wrappers/include/field_trial.h"
-using namespace rtc;
+#include "api/task_queue/task_queue_base.h"
+using namespace webrtc;
 namespace owt {
 namespace conference {
 using std::string;
@@ -61,7 +60,7 @@ const string kIceCandidateSdpNameKey = "candidate";
 ConferencePeerConnectionChannel::ConferencePeerConnectionChannel(
     PeerConnectionChannelConfiguration& configuration,
     std::shared_ptr<ConferenceSocketSignalingChannel> signaling_channel,
-    std::shared_ptr<rtc::TaskQueue> event_queue)
+    std::shared_ptr<webrtc::TaskQueueBase> event_queue)
     : PeerConnectionChannel(configuration),
       signaling_channel_(signaling_channel),
       session_id_(""),
@@ -113,7 +112,12 @@ void ConferencePeerConnectionChannel::CreateOffer() {
           std::bind(&ConferencePeerConnectionChannel::
                         OnCreateSessionDescriptionFailure,
                     this, std::placeholders::_1));
-  bool rtp_no_mux = webrtc::field_trial::IsEnabled("OWT-IceUnbundle");
+  // M151: "OWT-IceUnbundle" was read here but never set by OWT -- nothing
+  // ever added it to the field trial string, so it always evaluated false.
+  // The global field_trial API is gone; preserving the existing behaviour
+  // rather than silently enabling the feature. If disabling BUNDLE is
+  // actually wanted, add a GlobalConfiguration flag for it.
+  bool rtp_no_mux = false;
   auto offer_answer_options =
       webrtc::PeerConnectionInterface::RTCOfferAnswerOptions();
   offer_answer_options.use_rtp_mux = !rtp_no_mux;
@@ -144,7 +148,12 @@ void ConferencePeerConnectionChannel::CreateAnswer() {
           std::bind(&ConferencePeerConnectionChannel::
                         OnCreateSessionDescriptionFailure,
                     this, std::placeholders::_1));
-  bool rtp_no_mux = webrtc::field_trial::IsEnabled("OWT-IceUnbundle");
+  // M151: "OWT-IceUnbundle" was read here but never set by OWT -- nothing
+  // ever added it to the field trial string, so it always evaluated false.
+  // The global field_trial API is gone; preserving the existing behaviour
+  // rather than silently enabling the feature. If disabling BUNDLE is
+  // actually wanted, add a GlobalConfiguration flag for it.
+  bool rtp_no_mux = false;
   auto offer_answer_options =
       webrtc::PeerConnectionInterface::RTCOfferAnswerOptions();
   offer_answer_options.use_rtp_mux = !rtp_no_mux;
@@ -170,7 +179,7 @@ void ConferencePeerConnectionChannel::OnSignalingChange(
 }
 
 void ConferencePeerConnectionChannel::OnAddStream(
-    rtc::scoped_refptr<MediaStreamInterface> stream) {
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {
   RTC_LOG(LS_INFO) << "On add stream.";
   if (subscribed_stream_ != nullptr)
     subscribed_stream_->MediaStream(stream.get());
@@ -197,9 +206,9 @@ void ConferencePeerConnectionChannel::OnAddStream(
   }
 }
 void ConferencePeerConnectionChannel::OnRemoveStream(
-    rtc::scoped_refptr<MediaStreamInterface> stream) {}
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {}
 void ConferencePeerConnectionChannel::OnDataChannel(
-    rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {}
+    webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {}
 void ConferencePeerConnectionChannel::OnRenegotiationNeeded() {}
 void ConferencePeerConnectionChannel::OnIceConnectionChange(
     webrtc::PeerConnectionInterface::IceConnectionState new_state) {
@@ -255,34 +264,6 @@ void ConferencePeerConnectionChannel::OnIceCandidate(
     ice_candidates_.push_back(message);
   }
 }
-void ConferencePeerConnectionChannel::OnIceCandidatesRemoved(
-    const std::vector<cricket::Candidate>& candidates) {
-  RTC_LOG(LS_INFO) << "On ice candidate removed";
-  if (candidates.empty())
-    return;
-  sio::message::ptr message = sio::object_message::create();
-  message->get_map()["id"] = sio::string_message::create(session_id_);
-  sio::message::ptr remove_candidates_msg = sio::object_message::create();
-  remove_candidates_msg->get_map()["type"] =
-      sio::string_message::create("removed-candidates");
-  sio::message::ptr removed_candidates = sio::array_message::create();
-  for (auto candidate : candidates) {
-    std::string candidate_string = candidate.ToString();
-    candidate_string.insert(0, "a=");
-    sio::message::ptr current_candidate = sio::object_message::create();
-    current_candidate->get_map()["candidate"] =
-        sio::string_message::create(candidate_string);
-    // jianlin: Native stack does not pop sdpMid & sdpMLineIndex to observer.
-    // Maybe need to create a hash table to map candidate id to
-    // sdpMid/sdpMlineIndex in OnIceCandidate().
-    removed_candidates->get_vector().push_back(current_candidate);
-  }
-  remove_candidates_msg->get_map()["candidates"] = removed_candidates;
-  message->get_map()["signaling"] = remove_candidates_msg;
-  if (signaling_channel_) {
-    signaling_channel_->SendSdp(message, nullptr, nullptr);
-  }
-}
 void ConferencePeerConnectionChannel::OnCreateSessionDescriptionSuccess(
     webrtc::SessionDescriptionInterface* desc) {
   RTC_LOG(LS_INFO) << "Create sdp success.";
@@ -315,8 +296,11 @@ void ConferencePeerConnectionChannel::OnCreateSessionDescriptionSuccess(
                                     owt::base::VideoSourceInfo::kScreenCast)
                           : false);
   sdp_string = SdpUtils::SetPreferVideoCodecs(sdp_string, video_codecs, is_screen);
-  webrtc::SessionDescriptionInterface* new_desc(
-      webrtc::CreateSessionDescription(desc->type(), sdp_string, nullptr));
+  // M151: CreateSessionDescription returns unique_ptr; release it because
+  // SetLocalDescription below still takes a raw pointer and takes ownership.
+  webrtc::SessionDescriptionInterface* new_desc =
+      webrtc::CreateSessionDescription(desc->GetType(), sdp_string, nullptr)
+          .release();
   peer_connection_->SetLocalDescription(observer.get(), new_desc);
 }
 void ConferencePeerConnectionChannel::OnCreateSessionDescriptionFailure(
@@ -367,9 +351,7 @@ void ConferencePeerConnectionChannel::SetRemoteDescription(
     const std::string& type,
     const std::string& sdp) {
   std::unique_ptr<webrtc::SessionDescriptionInterface> desc(
-      webrtc::CreateSessionDescription(
-      "answer", sdp,
-      nullptr));  // TODO(jianjun): change answer to type.toLowerCase.
+      webrtc::CreateSessionDescription(webrtc::SdpType::kAnswer, sdp, nullptr));
   if (!desc) {
     RTC_LOG(LS_ERROR) << "Failed to create session description.";
     return;
@@ -619,13 +601,13 @@ void ConferencePeerConnectionChannel::Subscribe(
   if (stream->has_audio_ && !subscribe_options.audio.disabled) {
     webrtc::RtpTransceiverInit transceiver_init;
     transceiver_init.direction = webrtc::RtpTransceiverDirection::kRecvOnly;
-    AddTransceiver(cricket::MediaType::MEDIA_TYPE_AUDIO, transceiver_init);
+    AddTransceiver(webrtc::MediaType::AUDIO, transceiver_init);
     audio_track_count = 1;
   }
   if (stream->has_video_ && !subscribe_options.video.disabled) {
     webrtc::RtpTransceiverInit transceiver_init;
     transceiver_init.direction = webrtc::RtpTransceiverDirection::kRecvOnly;
-    AddTransceiver(cricket::MediaType::MEDIA_TYPE_VIDEO, transceiver_init);
+    AddTransceiver(webrtc::MediaType::VIDEO, transceiver_init);
     video_track_count = 1;
   }
   sio::message::ptr sio_options = sio::object_message::create();
@@ -859,7 +841,7 @@ void ConferencePeerConnectionChannel::GetConnectionStats(
     return;
   }
   if (subscribed_stream_ || published_stream_) {
-    rtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback> observer =
+    webrtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback> observer =
         FunctionalStandardRTCStatsCollectorCallback::Create(
             std::move(on_success));
     peer_connection_->GetStats(observer.get());

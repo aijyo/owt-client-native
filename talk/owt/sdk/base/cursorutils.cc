@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "talk/owt/sdk/include/cpp/owt/base/cursorutils.h"
 #include "webrtc/rtc_base/strings/json.h"
-#include "webrtc/rtc_base/third_party/base64/base64.h"
+#include <span>
+#include "rtc_base/base64.h"
 
 namespace owt {
 namespace base {
@@ -50,9 +51,10 @@ std::string CursorUtils::GetJsonForCursorInfo(CursorInfo& cursor_info) {
   root["pitch"] = static_cast<int>(cursor_info.pitch);
 
   std::string base64_encoded;
-  rtc::Base64::EncodeFromArray(cursor_info.cursor_buffer,
-                               cursor_info.pitch * cursor_info.height,
-                               &base64_encoded);
+  // M151: rtc::Base64::EncodeFromArray -> free function taking a span.
+  base64_encoded = webrtc::Base64Encode(std::span<const uint8_t>(
+      cursor_info.cursor_buffer,
+      static_cast<size_t>(cursor_info.pitch) * cursor_info.height));
   root["cursorData"] = base64_encoded;
   result = styled_writer.write(root);
   return result;

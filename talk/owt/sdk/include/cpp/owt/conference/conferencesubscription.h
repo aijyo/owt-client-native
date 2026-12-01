@@ -13,10 +13,10 @@
 #include "owt/base/exception.h"
 #include "owt/conference/streamupdateobserver.h"
 #include "owt/conference/subscribeoptions.h"
-
-namespace rtc {
-  class TaskQueue;
+namespace webrtc {
+class TaskQueueBase;
 }
+
 namespace webrtc{
   class StatsReport;
 }
@@ -86,7 +86,7 @@ class OWT_EXPORT ConferenceSubscription : public ConferenceStreamUpdateObserver,
     mutable std::mutex observer_mutex_;
     std::vector<std::reference_wrapper<SubscriptionObserver>> observers_;
     std::weak_ptr<ConferenceClient>  conference_client_;   // Weak ref to associated conference client
-    std::shared_ptr<rtc::TaskQueue> event_queue_;
+    std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
 #ifdef OWT_ENABLE_QUIC
     std::shared_ptr<owt::base::QuicStream> quic_stream_;
 #endif

@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <limits>
 
+// WEBRTC_VIDEO_CODEC_OK / _ERROR / _UNINITIALIZED. These used to arrive
+// transitively through the H264 codec headers; M151 needs the include explicitly.
+#include "modules/video_coding/include/video_error_codes.h"
 #include "system_wrappers/include/metrics.h"
 #include "talk/owt/sdk/base/mediautils.h"
 #include "talk/owt/sdk/base/nativehandlebuffer.h"
@@ -270,7 +273,8 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
   AVFrame* frame = nullptr;
   AVPacket packet;
   av_init_packet(&packet);
-  packet.data = input_image.GetEncodedData()->data();
+  // M151: EncodedImageBuffer::data() is const; AVPacket::data is not.
+  packet.data = const_cast<uint8_t*>(input_image.GetEncodedData()->data());
 
   if (input_image.size() >
       static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -282,9 +286,11 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
   GetSideData(input_image.data(), input_image.size(),
               current_side_data_, current_cursor_data_);
   if (current_side_data_.size() > 0) {
-    side_data_list_[input_image.Timestamp()] = current_side_data_;
+    side_data_list_[input_image.RtpTimestamp()] = current_side_data_;
   }
-  decoder_ctx->reordered_opaque = (int64_t)input_image.Timestamp();
+  // FFmpeg 62 removed reordered_opaque; carry the RTP timestamp on the
+  // packet pts instead, which libavcodec propagates to the decoded frame.
+  packet.pts = (int64_t)input_image.RtpTimestamp();
 
   int result = avcodec_send_packet(decoder_ctx, &packet);
   if (result < 0) {
@@ -330,7 +336,7 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
           goto fail;
         }
 
-        uint32_t pts = static_cast<uint32_t>(frame->reordered_opaque);
+        uint32_t pts = static_cast<uint32_t>(frame->pts);
         size_t side_data_size = 0;
         RtlZeroMemory(&surface_handle_->side_data[0],
                       OWT_ENCODED_IMAGE_SIDE_DATA_SIZE_MAX);
@@ -364,18 +370,23 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
         surface_handle_->cursor_data_size = cursor_data_size;
         surface_handle_->decode_start = decode_start_time;
         surface_handle_->decode_end = clock_->CurrentTime().ms_or(0);
-        surface_handle_->start_duration =
-            input_image.bwe_stats_.start_duration_;
-        surface_handle_->last_duration = input_image.bwe_stats_.last_duration_;
-        surface_handle_->packet_loss = input_image.bwe_stats_.packets_lost_;
+        // EncodedImage::bwe_stats_ was an owt-deps-webrtc fork addition holding
+        // Cloud-gaming latency telemetry. Vanilla M151 has no such
+        // field, and that feature set was intentionally excluded from this port,
+        // so there is no source for these values. Zeroed rather than deleted so
+        // the gap stays visible to whoever re-adds GPRA.
+        surface_handle_->start_duration = 0;
+        surface_handle_->last_duration = 0;
+        surface_handle_->packet_loss = 0;
         surface_handle_->frame_size = input_image.size();
-        rtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-            rtc::make_ref_counted<owt::base::NativeHandleBuffer>(
+        webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
+            webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
                 (void*)surface_handle_.get(), width, height);
-        webrtc::VideoFrame decoded_frame(buffer, input_image.Timestamp(), 0,
+        webrtc::VideoFrame decoded_frame(buffer, input_image.RtpTimestamp(), 0,
           webrtc::kVideoRotation_0);
         decoded_frame.set_ntp_time_ms(input_image.ntp_time_ms_);
-        decoded_frame.set_timestamp(input_image.Timestamp());
+        // M151 renamed VideoFrame::set_timestamp -> set_rtp_timestamp.
+        decoded_frame.set_rtp_timestamp(input_image.RtpTimestamp());
         decoded_image_callback_->Decoded(decoded_frame);
 
       }
@@ -536,7 +547,10 @@ void D3D11VideoDecoder::ReportError() {
 }
 
 std::unique_ptr<D3D11VideoDecoder> D3D11VideoDecoder::Create(
-    cricket::VideoCodec format) {
+    const webrtc::SdpVideoFormat& /*format*/) {
+  // The format has never been consulted here; the decoder configures itself from
+  // the Settings passed to Configure(). Kept as a parameter so the factory call
+  // site reads naturally and so a future implementation can use it.
   return absl::make_unique<D3D11VideoDecoder>(nullptr);
 }
 

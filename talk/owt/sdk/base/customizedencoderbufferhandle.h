@@ -69,7 +69,7 @@ class EncodedFrameBuffer : public VideoFrameBuffer {
   Type type() const override { return Type::kNative; }
   int width() const override { return width_; }
   int height() const override { return height_; }
-  rtc::scoped_refptr<I420BufferInterface> ToI420() override {
+  webrtc::scoped_refptr<I420BufferInterface> ToI420() override {
     RTC_DCHECK_NOTREACHED();
     return nullptr;
   }
@@ -98,7 +98,7 @@ class EncodedFrameBuffer2 : public VideoFrameBuffer {
   Type type() const override { return Type::kNative; }
   int width() const override { return width_; }
   int height() const override { return height_; }
-  rtc::scoped_refptr<I420BufferInterface> ToI420() override {
+  webrtc::scoped_refptr<I420BufferInterface> ToI420() override {
     RTC_DCHECK_NOTREACHED();
     return nullptr;
   }

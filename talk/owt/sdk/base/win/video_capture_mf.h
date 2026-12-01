@@ -20,7 +20,7 @@ namespace videocapturemodule {
 
 class VideoCaptureMF
     : public IMFSourceReaderCallback
-    , public rtc::VideoSourceInterface<VideoFrame> {
+    , public webrtc::VideoSourceInterface<VideoFrame> {
 protected:
   VideoCaptureMF();
 
@@ -67,11 +67,11 @@ private:
   STDMETHODIMP OnFlush(DWORD) override { return S_OK; }
 
   // VideoSourceInterface Methods
-  void AddOrUpdateSink(rtc::VideoSinkInterface<VideoFrame>* sink,
-                               const rtc::VideoSinkWants& wants) override;
+  void AddOrUpdateSink(webrtc::VideoSinkInterface<VideoFrame>* sink,
+                               const webrtc::VideoSinkWants& wants) override;
   // RemoveSink must guarantee that at the time the method returns,
   // there is no current and no future calls to VideoSinkInterface::OnFrame.
-  void RemoveSink(rtc::VideoSinkInterface<VideoFrame>* sink) override;
+  void RemoveSink(webrtc::VideoSinkInterface<VideoFrame>* sink) override;
 
   void IncomingFrame(IMFMediaBuffer*& frame, int64_t capture_time = 0);
   HRESULT SetCameraOutput(const VideoCaptureCapability& requested_capability);
@@ -81,11 +81,11 @@ private:
   DeviceInfoMF info_;
   VideoCaptureCapability requested_capability_;
   VideoCaptureCapability output_capability_;
-  rtc::VideoBroadcaster broadcaster_;
+  webrtc::VideoBroadcaster broadcaster_;
   webrtc::Mutex mutex_;
   long ref_count_;
   bool capture_started_ = false;
-  rtc::scoped_refptr<owt::base::D3D11Manager> manager_;
+  webrtc::scoped_refptr<owt::base::D3D11Manager> manager_;
   std::unique_ptr<owt::base::D3D11ImageHandle> surface_handle_;
 };
 }

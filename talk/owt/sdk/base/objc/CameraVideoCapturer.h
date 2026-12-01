@@ -15,7 +15,7 @@ namespace base {
 /// Wraps an RTCVideoCapturer.
 class CameraVideoCapturer : public ObjcVideoCapturerInterface {
  public:
-  rtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source() override;
+  webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source() override;
   CameraVideoCapturer(RTCVideoCapturer* capturer, RTCVideoSource* source);
   ~CameraVideoCapturer() override;
  private:

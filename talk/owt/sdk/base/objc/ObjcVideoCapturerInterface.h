@@ -17,7 +17,7 @@ namespace base {
   */
 class ObjcVideoCapturerInterface {
  public:
-  virtual rtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source() = 0;
+  virtual webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source() = 0;
   virtual ~ObjcVideoCapturerInterface(){}
 };
 class ObjcVideoCapturerFactory {

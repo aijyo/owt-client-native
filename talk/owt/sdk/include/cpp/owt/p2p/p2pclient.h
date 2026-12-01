@@ -19,8 +19,8 @@
 #include "owt/p2p/p2psignalingsenderinterface.h"
 #include "owt/base/clientconfiguration.h"
 #include "owt/base/globalconfiguration.h"
-namespace rtc {
-  class TaskQueue;
+namespace webrtc {
+class TaskQueueBase;
 }
 namespace owt {
 namespace base {
@@ -274,8 +274,8 @@ class OWT_EXPORT P2PClient final
   owt::base::PeerConnectionChannelConfiguration GetPeerConnectionChannelConfiguration();
   // Queue for callbacks and events. Shared among P2PClient and all of it's
   // P2PPeerConnectionChannel.
-  std::shared_ptr<rtc::TaskQueue> event_queue_;
-  std::shared_ptr<rtc::TaskQueue> signaling_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> signaling_queue_;
   std::shared_ptr<P2PSignalingChannelInterface> signaling_channel_;
   std::unique_ptr<P2PSignalingSenderInterface> signaling_sender_;
   std::unique_ptr<P2PPeerConnectionChannelObserver> pcc_observer_adapter_;

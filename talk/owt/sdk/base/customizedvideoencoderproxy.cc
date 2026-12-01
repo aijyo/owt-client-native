@@ -21,7 +21,7 @@
 #define H264_SC_LENGTH 4
 // Maximum allowed NALUs in one output frame.
 #define MAX_NALUS_PERFRAME 32
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 static const uint8_t frame_number_sei_guid[16] = {
@@ -252,9 +252,10 @@ int32_t CustomizedVideoEncoderProxy::Encode(
   encoded_frame.capture_time_ms_ =
       /*input_image.render_time_ms()*/ encoder_buffer_handle->meta_data_
           .capture_timestamp;
-  encoded_frame.SetTimestamp(input_image.timestamp());
-  encoded_frame.playout_delay_.min_ms = 0;
-  encoded_frame.playout_delay_.max_ms = 0;
+  encoded_frame.SetRtpTimestamp(input_image.rtp_timestamp());
+  // M151: playout_delay_ is private and VideoPlayoutDelay is TimeDelta-based;
+  // Minimal() is exactly the old {min_ms = 0, max_ms = 0}.
+  encoded_frame.SetPlayoutDelay(webrtc::VideoPlayoutDelay::Minimal());
   encoded_frame.timing_.encode_start_ms =
       encoder_buffer_handle->meta_data_.encoding_start;
   encoded_frame.timing_.encode_finish_ms =
@@ -262,10 +263,10 @@ int32_t CustomizedVideoEncoderProxy::Encode(
   encoded_frame.timing_.flags = webrtc::VideoSendTiming::kTriggeredByTimer;
   if (!update_ts_) {
     encoded_frame.capture_time_ms_ = last_capture_timestamp_;
-    encoded_frame.SetTimestamp(last_timestamp_);
+    encoded_frame.SetRtpTimestamp(last_timestamp_);
   } else {
     last_capture_timestamp_ = encoded_frame.capture_time_ms_;
-    last_timestamp_ = encoded_frame.Timestamp();
+    last_timestamp_ = encoded_frame.RtpTimestamp();
   }
 
   if (encoder_buffer_handle->meta_data_.last_fragment)
@@ -319,7 +320,7 @@ int32_t CustomizedVideoEncoderProxy::Encode(
         static_cast<uint8_t>(gof_idx_++ % gof_.num_frames_in_gof);
     info.codecSpecific.VP9.num_spatial_layers = 1;
     info.codecSpecific.VP9.first_frame_in_picture = true;
-    info.codecSpecific.VP9.end_of_picture = true;
+    info.end_of_picture  /* M151: moved up to CodecSpecificInfo */ = true;
     info.codecSpecific.VP9.spatial_layer_resolution_present = false;
     if (info.codecSpecific.VP9.ss_data_available) {
       info.codecSpecific.VP9.spatial_layer_resolution_present = true;
@@ -337,10 +338,10 @@ int32_t CustomizedVideoEncoderProxy::Encode(
       info.codecSpecific.H264.base_layer_sync = (!is_idr && (temporal_id > 0));
     }
     info.codecSpecific.H264.idr_frame = is_idr;
-    info.codecSpecific.H264.picture_id =
-        encoder_buffer_handle->meta_data_.picture_id;
-    info.codecSpecific.H264.last_fragment_in_frame =
-        encoder_buffer_handle->meta_data_.last_fragment;
+    // M151: CodecSpecificInfoH264::picture_id and last_fragment_in_frame
+    // were owt-deps-webrtc additions, not upstream fields, and nothing in
+    // M151 reads them. temporal_idx / base_layer_sync / idr_frame above are
+    // upstream and still carry the temporal-scalability signalling.
     encoded_frame._frameType = is_idr ? webrtc::VideoFrameType::kVideoFrameKey
                                      : webrtc::VideoFrameType::kVideoFrameDelta;
   } else if (codec_type_ == webrtc::kVideoCodecAV1) {
@@ -349,26 +350,24 @@ int32_t CustomizedVideoEncoderProxy::Encode(
                                   : webrtc::VideoFrameType::kVideoFrameDelta;
     info.end_of_picture = encoder_buffer_handle->meta_data_.last_fragment;
   }
-#ifdef WEBRTC_USE_H265
-  else if (codec_type_ == webrtc::kVideoCodecH265) {
-    info.codecSpecific.H265.picture_id =
-        encoder_buffer_handle->meta_data_.picture_id;
-    info.codecSpecific.H265.last_fragment_in_frame =
-        encoder_buffer_handle->meta_data_.last_fragment;
-    if (encoder_buffer_handle->meta_data_.frame_descriptor.active) {
-      for (int i = 0; i < 5; i++) {
-        if (encoder_buffer_handle->meta_data_.frame_descriptor.dependencies[i] >
-            0)
-          info.codecSpecific.H265.dependencies[i] =
-              encoder_buffer_handle->meta_data_.frame_descriptor
-                  .dependencies[i];
-        else
-          info.codecSpecific.H265.dependencies[i] = -1;
-      }
-      // TODO: DTIs not overlooked at present for HEVC.
-    }
-  }
-#endif
+  // FEATURE GAP (M151 port): the H265 branch that used to live here is gone.
+  //
+  // It populated info.codecSpecific.H265 with picture_id,
+  // last_fragment_in_frame and a 5-entry dependencies[] array, i.e. HEVC
+  // temporal-layer dependency signalling for the customized (external) encoder
+  // path. CodecSpecificInfoH265 was an owt-deps-webrtc FORK addition -- it
+  // exists in the M108 fork (video_codec_interface.h:97) but vanilla M151 has
+  // only CodecSpecificInfoVP8 / VP9 / H264 in CodecSpecificInfoUnion. It is part
+  // of the same fork HEVC/GPRA work that was deliberately left out of this port.
+  //
+  // Consequence: when an external encoder feeds H265, no per-frame HEVC
+  // dependency structure is reported to WebRTC. Plain H265 encode/decode still
+  // works; what is lost is the temporal-layer metadata that depended on the fork
+  // extension. Restoring it means either re-adding CodecSpecificInfoH265 to
+  // WebRTC or carrying the information some other way.
+  //
+  // Left as a comment rather than #if 0 so the intent is unambiguous -- the code
+  // cannot be revived as-is, since the type it targets no longer exists.
   const auto result = callback_->OnEncodedImage(encoded_frame, &info);
   if (result.error != webrtc::EncodedImageCallback::Result::Error::OK) {
     RTC_LOG(LS_ERROR) << "Deliver encoded frame callback failed: "

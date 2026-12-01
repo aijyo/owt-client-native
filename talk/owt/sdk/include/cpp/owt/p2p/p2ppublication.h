@@ -9,8 +9,8 @@
 #include "owt/base/macros.h"
 #include "owt/base/mediaconstraints.h"
 #include "owt/base/publication.h"
-namespace rtc {
-class TaskQueue;
+namespace webrtc {
+class TaskQueueBase;
 }
 namespace owt {
 namespace p2p {
@@ -48,7 +48,7 @@ class OWT_EXPORT P2PPublication : public Publication {
   std::string target_id_;
   std::shared_ptr<LocalStream> local_stream_;
   std::weak_ptr<P2PClient> p2p_client_;   // Weak ref to associated p2p client
-  std::shared_ptr<rtc::TaskQueue> event_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
   mutable std::mutex observer_mutex_;
   std::vector<std::reference_wrapper<PublicationObserver>> observers_;
   bool ended_;

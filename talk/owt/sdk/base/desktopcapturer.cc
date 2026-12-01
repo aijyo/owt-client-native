@@ -16,24 +16,24 @@
 #include "webrtc/rtc_base/time_utils.h"
 #include "webrtc/system_wrappers/include/clock.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 
 ScreenCaptureThread::ScreenCaptureThread()
-    : rtc::Thread(
-          std::unique_ptr<SocketServer>(new rtc::PhysicalSocketServer)) {}
+    : webrtc::Thread(
+          std::unique_ptr<SocketServer>(new webrtc::PhysicalSocketServer)) {}
 
 ///////////////////////////////////////////////////////////////////////
 // Definition of private class BasicScreenCaptureThread that periodically
 // generates frames.
 ///////////////////////////////////////////////////////////////////////
 class BasicScreenCapturer::BasicScreenCaptureThread
-    : public rtc::Thread {
+    : public webrtc::Thread {
  public:
   explicit BasicScreenCaptureThread(BasicScreenCapturer* capturer)
-      : rtc::Thread(
-            std::unique_ptr<SocketServer>(new rtc::PhysicalSocketServer)),
+      : webrtc::Thread(
+            std::unique_ptr<SocketServer>(new webrtc::PhysicalSocketServer)),
         capturer_(capturer),
         finished_(false) {
     waiting_time_ms_ = 1000 / 30;  // For basic capturer, fix it to 30fps
@@ -49,10 +49,10 @@ class BasicScreenCapturer::BasicScreenCaptureThread
     // Stop() is called externally or Quit() is called by OnMessage().
     if (capturer_) {
       capturer_->CaptureFrame();
-      rtc::Thread::Current()->PostTask(SafeTask(task_safety_.flag(),[this]{
+      webrtc::Thread::Current()->PostTask(SafeTask(task_safety_.flag(),[this]{
         TryCaptureFrame();
       }));
-      rtc::Thread::Current()->ProcessMessages(kForever);
+      webrtc::Thread::Current()->ProcessMessages(kForever);
     }
     webrtc::MutexLock lock(&mutex_);
     finished_ = true;
@@ -67,11 +67,11 @@ class BasicScreenCapturer::BasicScreenCaptureThread
   void TryCaptureFrame() {
     if (capturer_) {
       capturer_->CaptureFrame();
-      rtc::Thread::Current()->PostDelayedTask(
+      webrtc::Thread::Current()->PostDelayedTask(
           SafeTask(task_safety_.flag(), [this] { TryCaptureFrame(); }),
           webrtc::TimeDelta::Millis(waiting_time_ms_));
     } else {
-      rtc::Thread::Current()->Quit();
+      webrtc::Thread::Current()->Quit();
     }
   }
 
@@ -217,7 +217,7 @@ void BasicScreenCapturer::OnCaptureResult(
       webrtc::VideoFrame::Builder()
           .set_video_frame_buffer(frame_buffer_)
           .set_timestamp_rtp(0)
-          .set_timestamp_ms(rtc::TimeMillis())
+          .set_timestamp_ms(webrtc::TimeMillis())
           .set_rotation(webrtc::kVideoRotation_0)
           .build();
 

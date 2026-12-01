@@ -11,7 +11,7 @@
 #include "talk/owt/sdk/include/cpp/owt/base/videorendererinterface.h"
 #include "webrtc/api/scoped_refptr.h"
 
-using namespace rtc;
+using namespace webrtc;
 
 #define MSDK_BS_INIT_SIZE (1024*1024)
 enum { kMSDKCodecPollMs = 10 };
@@ -176,7 +176,7 @@ int32_t MSDKVideoDecoder::Release() {
 MSDKVideoDecoder::MSDKVideoDecoder()
     : width_(0),
       height_(0),
-      decoder_thread_(rtc::Thread::Create()),
+      decoder_thread_(webrtc::Thread::Create()),
       clock_(webrtc::Clock::GetRealTimeClock()) {
     decoder_thread_->SetName("MSDKVideoDecoderThread", nullptr);
     RTC_CHECK(decoder_thread_->Start())
@@ -201,7 +201,7 @@ MSDKVideoDecoder::~MSDKVideoDecoder() {
 
 void MSDKVideoDecoder::CheckOnCodecThread() {
   RTC_CHECK(decoder_thread_.get() ==
-            rtc::ThreadManager::Instance()->CurrentThread())
+            webrtc::ThreadManager::Instance()->CurrentThread())
       << "Running on wrong thread!";
 }
 
@@ -403,7 +403,7 @@ int32_t MSDKVideoDecoder::Decode(
   GetSideData(inputImage.data(), inputImage.size(), current_side_data_,
               current_cursor_data_, is_h264);
   if (current_side_data_.size() > 0) {
-    side_data_list_[inputImage.Timestamp()] = current_side_data_;
+    side_data_list_[inputImage.RtpTimestamp()] = current_side_data_;
   }
   int64_t decode_start_time = clock_->CurrentTime().ms_or(0);
 
@@ -518,14 +518,14 @@ retry:
           size_t side_data_size = 0;
           RtlZeroMemory(&surface_handle_->side_data[0],
                         OWT_ENCODED_IMAGE_SIDE_DATA_SIZE_MAX);
-          if (side_data_list_.find(inputImage.Timestamp()) !=
+          if (side_data_list_.find(inputImage.RtpTimestamp()) !=
               side_data_list_.end()) {
-            side_data_size = side_data_list_[inputImage.Timestamp()].size();
+            side_data_size = side_data_list_[inputImage.RtpTimestamp()].size();
             for (int i = 0; i < side_data_size; i++) {
               surface_handle_->side_data[i] =
-                  side_data_list_[inputImage.Timestamp()][i];
+                  side_data_list_[inputImage.RtpTimestamp()][i];
             }
-            side_data_list_.erase(inputImage.Timestamp());
+            side_data_list_.erase(inputImage.RtpTimestamp());
             if (side_data_list_.size() > kMaxSideDataListSize) {
               // If side_data_list_ grows too large, clear it.
               side_data_list_.clear();
@@ -561,13 +561,13 @@ retry:
           // TODO(johny): we should extend the buffer structure to include
           // not only the CropW|CropH value, but also the CropX|CropY for the
           // renderer to correctly setup the video processor input view.
-          rtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-              rtc::make_ref_counted<owt::base::NativeHandleBuffer>(
+          webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
+              webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
                   (void*)surface_handle_.get(), frame_info.CropW, frame_info.CropH);
-          webrtc::VideoFrame decoded_frame(buffer, inputImage.Timestamp(), 0,
+          webrtc::VideoFrame decoded_frame(buffer, inputImage.RtpTimestamp(), 0,
                                            webrtc::kVideoRotation_0);
           decoded_frame.set_ntp_time_ms(inputImage.ntp_time_ms_);
-          decoded_frame.set_timestamp(inputImage.Timestamp());
+          decoded_frame.set_timestamp(inputImage.RtpTimestamp());
           callback_->Decoded(decoded_frame);
         }
       }

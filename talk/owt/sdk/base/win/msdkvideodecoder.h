@@ -100,7 +100,7 @@ private:
     bool inited_;
     int width_;
     int height_;
-    std::unique_ptr<rtc::Thread> decoder_thread_;  // Thread on which the decoder will be working on.
+    std::unique_ptr<webrtc::Thread> decoder_thread_;  // Thread on which the decoder will be working on.
 
     Settings settings_;
     webrtc::DecodedImageCallback* callback_;

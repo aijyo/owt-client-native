@@ -112,7 +112,7 @@ class CustomizedAudioCapturer : public AudioDeviceGeneric {
   int recording_sample_rate_;
   int recording_channel_number_;
   size_t recording_buffer_size_;
-  rtc::PlatformThread thread_rec_;
+  webrtc::PlatformThread thread_rec_;
   bool recording_;
   uint64_t last_call_record_millis_;
   uint64_t last_thread_rec_end_time_;

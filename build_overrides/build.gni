@@ -5,29 +5,71 @@
 # tree. An additional intellectual property rights grant can be found
 # in the file PATENTS.  All contributing project authors may
 # be found in the AUTHORS file in the root of the source tree.
+#
+# Copyright (C) <2018> Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+# Rebased on WebRTC M151's build_overrides/build.gni. Everything above the
+# declare_args() block is upstream's; the OWT-specific args are grouped at the
+# bottom.
+#
+# Notable changes versus the M108 version:
+#   * enable_safe_libcxx, perfetto_build_with_embedder,
+#     enable_perfetto_trace_processor and
+#     build_with_internal_optimization_guide are new upstream requirements.
+#   * enable_base_tracing / use_perfetto_client_library are gone: M151 wires
+#     perfetto up through the two perfetto_* variables above instead, and
+#     setting the old pair now conflicts with it.
+#   * rtc_use_h265 is no longer declared here. WebRTC M151 declares it itself in
+#     webrtc.gni (native H.265 landed upstream around M124), and declaring the
+#     same arg in two places is a hard GN error. Pass rtc_use_h265=true on the
+#     gn command line to enable HEVC.
+#   * The sanitizer suppression paths point into //third_party/webrtc, because
+#     tools_webrtc lives under the relocated WebRTC tree in this layout. The
+#     M108 file pointed at //tools_webrtc, which does not exist here.
 
 # Some non-Chromium builds don't support building java targets.
 enable_java_templates = true
 
-# Don't set this variable to true when building stadalone WebRTC, it is
+# Enables assertions on safety checks in libc++.
+enable_safe_libcxx = true
+
+# Don't set this variable to true when building standalone WebRTC, it is
 # only needed to support both WebRTC standalone and Chromium builds.
 build_with_chromium = false
 
 # Use our own suppressions files.
 asan_suppressions_file = "//build/sanitizers/asan_suppressions.cc"
-lsan_suppressions_file = "//tools_webrtc/sanitizers/lsan_suppressions_webrtc.cc"
-tsan_suppressions_file = "//tools_webrtc/sanitizers/tsan_suppressions_webrtc.cc"
+lsan_suppressions_file =
+    "//third_party/webrtc/tools_webrtc/sanitizers/lsan_suppressions_webrtc.cc"
+tsan_suppressions_file =
+    "//third_party/webrtc/tools_webrtc/sanitizers/tsan_suppressions_webrtc.cc"
 msan_ignorelist_path =
-    rebase_path("//tools_webrtc/msan/suppressions.txt", root_build_dir)
+    rebase_path(
+        "//third_party/webrtc/tools_webrtc/sanitizers/msan_suppressions.txt",
+        root_build_dir)
 ubsan_ignorelist_path =
-    rebase_path("//tools_webrtc/ubsan/suppressions.txt", root_build_dir)
+    rebase_path(
+        "//third_party/webrtc/tools_webrtc/sanitizers/ubsan_suppressions.txt",
+        root_build_dir)
 ubsan_vptr_ignorelist_path =
-    rebase_path("//tools_webrtc/ubsan/vptr_suppressions.txt", root_build_dir)
+    rebase_path(
+        "//third_party/webrtc/tools_webrtc/sanitizers/ubsan_vptr_suppressions.txt",
+        root_build_dir)
 
 # For Chromium, Android 32-bit non-component, non-clang builds hit a 4GiB size
 # limit, making them requiring symbol_level=2. WebRTC doesn't hit that problem
 # so we just ignore that assert. See https://crbug.com/648948 for more info.
 ignore_elf32_limitations = true
+
+perfetto_build_with_embedder = true
+enable_perfetto_trace_processor = true
+
+# Enables creating tflite and xnnpack targets without a dependency on //base.
+# TODO(crbug/445631332): The override is a temporary fix due to the
+# `build_with_internal_optimization` variable not being visible in the WebRTC
+# build context. A proper solution is to set a default in the .gn file.
+build_with_internal_optimization_guide = true
 
 # Use bundled hermetic Xcode installation maintainted by Chromium,
 # except for local iOS builds where it's unsupported.
@@ -43,12 +85,6 @@ if (host_os == "mac" || host_os == "linux") {
 }
 
 declare_args() {
-  # WebRTC doesn't depend on //base from production code but only for testing
-  # purposes. In any case, it doesn't depend on //third_party/perfetto which
-  # is used for base tracing, so this feature is disabled.
-  enable_base_tracing = false
-  use_perfetto_client_library = false
-
   # Limits the defined //third_party/android_deps targets to only "buildCompile"
   # and "buildCompileNoDeps" targets. This is useful for third-party
   # repositories which do not use JUnit tests. For instance,
@@ -60,18 +96,24 @@ declare_args() {
   # dependency for googletest.
   gtest_enable_absl_printers = true
 
+  ##############################################################################
+  # OWT-specific arguments start here. Everything above is upstream WebRTC's.
+  ##############################################################################
+
   # Build tests.
   owt_include_tests = false
 
   # Enable WebTransport for OWT conference.
   owt_use_quic = false
 
-  # Enable HEVC for WebRTC.
-  rtc_use_h265 = false
-
   # Build OWT for cloud gaming. It enables low latency features, and disables
   # audio processing for server side. It may break normal WebRTC features, and
   # is not intended for general use.
+  #
+  # NOTE: the WebRTC-side implementation of these features (GPRA rate
+  # control, the low-latency pacer, TCAE) lived in the owt-deps-webrtc fork and
+  # was NOT carried forward to M151. These args still gate the OWT-side code
+  # paths, but the WebRTC-internal half is currently absent.
   owt_cg_server = false
   owt_cg_client = false
 

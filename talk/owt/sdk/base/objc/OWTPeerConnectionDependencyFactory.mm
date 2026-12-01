@@ -8,7 +8,7 @@
 #import "talk/owt/sdk/include/objc/OWT/RTCPeerConnectionFactory+OWT.h"
 @interface OWTPeerConnectionDependencyFactory ()
 @property(nonatomic, assign)
-    rtc::scoped_refptr<owt::base::PeerConnectionDependencyFactory>
+    webrtc::scoped_refptr<owt::base::PeerConnectionDependencyFactory>
         nativePeerConnectionDependencyFactory;
 @end
 @implementation OWTPeerConnectionDependencyFactory
@@ -30,7 +30,7 @@ static OWTPeerConnectionDependencyFactory* sharedFactory;
   return sharedFactory;
 }
 - (RTCMediaStream*)localMediaStreamWithLabel:(NSString*)label {
-  rtc::scoped_refptr<webrtc::MediaStreamInterface> nativeMediaStream =
+  webrtc::scoped_refptr<webrtc::MediaStreamInterface> nativeMediaStream =
       self.nativePeerConnectionDependencyFactory->CreateLocalMediaStream(
           [label UTF8String]);
   return [[RTCMediaStream alloc]

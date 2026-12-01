@@ -39,7 +39,7 @@ void CameraVideoCapturer::OnFrame(const webrtc::VideoFrame& frame) {
   if (out_height != frame.height() || out_width != frame.width()) {
     // Video adapter has requested a down-scale. Allocate a new buffer and
     // return scaled version.
-    rtc::scoped_refptr<webrtc::I420Buffer> scaled_buffer =
+    webrtc::scoped_refptr<webrtc::I420Buffer> scaled_buffer =
         webrtc::I420Buffer::Create(out_width, out_height);
     scaled_buffer->ScaleFrom(*frame.video_frame_buffer()->ToI420());
     broadcaster_.OnFrame(webrtc::VideoFrame::Builder()
@@ -54,19 +54,19 @@ void CameraVideoCapturer::OnFrame(const webrtc::VideoFrame& frame) {
   }
 }
 
-rtc::VideoSinkWants CameraVideoCapturer::GetSinkWants() {
+webrtc::VideoSinkWants CameraVideoCapturer::GetSinkWants() {
   return broadcaster_.wants();
 }
 
 void CameraVideoCapturer::AddOrUpdateSink(
-    rtc::VideoSinkInterface<webrtc::VideoFrame>* sink,
-    const rtc::VideoSinkWants& wants) {
+    webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink,
+    const webrtc::VideoSinkWants& wants) {
   broadcaster_.AddOrUpdateSink(sink, wants);
   UpdateVideoAdapter();
 }
 
 void CameraVideoCapturer::RemoveSink(
-    rtc::VideoSinkInterface<webrtc::VideoFrame>* sink) {
+    webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink) {
   broadcaster_.RemoveSink(sink);
   UpdateVideoAdapter();
 }

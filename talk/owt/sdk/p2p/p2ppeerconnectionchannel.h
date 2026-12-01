@@ -16,7 +16,9 @@
 #include "webrtc/sdk/media_constraints.h"
 #include "webrtc/rtc_base/strings/json.h"
 #include "webrtc/rtc_base/synchronization/mutex.h"
-#include "webrtc/rtc_base/task_queue.h"
+// M151: rtc_base/task_queue.h and the rtc::TaskQueue wrapper are gone.
+#include "api/task_queue/task_queue_base.h"
+#include "api/task_queue/task_queue_factory.h"
 #include "webrtc/rtc_base/thread_annotations.h"
 namespace owt {
 namespace p2p {
@@ -47,7 +49,7 @@ class P2PPeerConnectionChannel : public PeerConnectionChannel {
       const std::string& local_id,
       const std::string& remote_id,
       P2PSignalingSenderInterface* sender,
-      std::shared_ptr<rtc::TaskQueue> event_queue);
+      std::shared_ptr<webrtc::TaskQueueBase> event_queue);
   // If event_queue is not provided, a new event queue will be used. That means,
   // a new thread will be created for each P2PPeerConnection. Currently, iOS
   // SDK's RTCP2PPeerConnection is a pure Obj-C file, so it does not maintain
@@ -115,10 +117,10 @@ class P2PPeerConnectionChannel : public PeerConnectionChannel {
   // PeerConnectionObserver
   virtual void OnSignalingChange(
       webrtc::PeerConnectionInterface::SignalingState new_state) override;
-  virtual void OnAddStream(rtc::scoped_refptr<MediaStreamInterface> stream) override;
-  virtual void OnRemoveStream(rtc::scoped_refptr<MediaStreamInterface> stream) override;
+  virtual void OnAddStream(webrtc::scoped_refptr<MediaStreamInterface> stream) override;
+  virtual void OnRemoveStream(webrtc::scoped_refptr<MediaStreamInterface> stream) override;
   virtual void OnDataChannel(
-      rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) override;
+      webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) override;
   virtual void OnIceConnectionChange(
       webrtc::PeerConnectionInterface::IceConnectionState new_state) override;
   virtual void OnIceGatheringChange(
@@ -170,8 +172,8 @@ class P2PPeerConnectionChannel : public PeerConnectionChannel {
   // Set remote capability flags based on UA.
   void HandleRemoteCapability(Json::Value& ua);
   void SendUaInfo();
-  rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel_;
-  rtc::scoped_refptr<webrtc::DataChannelInterface> control_data_channel_;
+  webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel_;
+  webrtc::scoped_refptr<webrtc::DataChannelInterface> control_data_channel_;
   P2PSignalingSenderInterface* signaling_sender_;
   std::string local_id_;
   std::string remote_id_;
@@ -241,7 +243,7 @@ class P2PPeerConnectionChannel : public PeerConnectionChannel {
   bool remote_side_ignores_datachannel_acks_;
   std::mutex is_creating_offer_mutex_;
   // Queue for callbacks and events.
-  std::shared_ptr<rtc::TaskQueue> event_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
   std::mutex failure_callbacks_mutex_;
   std::unordered_map<std::string, std::function<void(std::unique_ptr<Exception>)>> failure_callbacks_;
   std::shared_ptr<LocalStream> latest_local_stream_;

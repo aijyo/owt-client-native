@@ -9,24 +9,24 @@
 namespace owt {
 namespace base {
 
-rtc::scoped_refptr<webrtc::VideoCaptureModule>
+webrtc::scoped_refptr<webrtc::VideoCaptureModule>
 CustomizedVideoCapturerFactory::Create(
     std::shared_ptr<LocalCustomizedStreamParameters> parameters,
     std::unique_ptr<VideoFrameGeneratorInterface> framer) {
-  return rtc::make_ref_counted<CustomizedFramesCapturer>(std::move(framer));
+  return webrtc::make_ref_counted<CustomizedFramesCapturer>(std::move(framer));
 }
 
-rtc::scoped_refptr<webrtc::VideoCaptureModule>
+webrtc::scoped_refptr<webrtc::VideoCaptureModule>
 CustomizedVideoCapturerFactory::Create(
     std::shared_ptr<LocalCustomizedStreamParameters> parameters,
     std::shared_ptr<EncodedStreamProvider> encoder) {
-  return rtc::make_ref_counted<CustomizedFramesCapturer>(
+  return webrtc::make_ref_counted<CustomizedFramesCapturer>(
       parameters->ResolutionWidth(), parameters->ResolutionHeight(),
       parameters->Fps(), parameters->Bitrate(), encoder);
 }
 
 #if defined(WEBRTC_WIN)
-rtc::scoped_refptr<webrtc::VideoCaptureModule>
+webrtc::scoped_refptr<webrtc::VideoCaptureModule>
 CustomizedVideoCapturerFactory::Create(
     std::shared_ptr<LocalDesktopStreamParameters> parameters,
     std::unique_ptr<LocalScreenStreamObserver> observer) {
@@ -35,10 +35,10 @@ CustomizedVideoCapturerFactory::Create(
   options.set_allow_directx_capturer(true);
   if (parameters->SourceType() ==
       LocalDesktopStreamParameters::DesktopSourceType::kApplication) {
-    return rtc::make_ref_counted<BasicWindowCapturer>(options,
+    return webrtc::make_ref_counted<BasicWindowCapturer>(options,
                                                           std::move(observer));
   } else {
-    return rtc::make_ref_counted<BasicScreenCapturer>(options);
+    return webrtc::make_ref_counted<BasicScreenCapturer>(options);
   }
 }
 #endif
@@ -53,18 +53,18 @@ CustomizedVideoCapturerFactory::Create(
   }
 
   void CustomizedVideoSource::AddOrUpdateSink(
-      rtc::VideoSinkInterface<webrtc::VideoFrame> * sink,
-      const rtc::VideoSinkWants& wants) {
+      webrtc::VideoSinkInterface<webrtc::VideoFrame> * sink,
+      const webrtc::VideoSinkWants& wants) {
     broadcaster_.AddOrUpdateSink(sink, wants);
     UpdateVideoAdapter();
   }
   void CustomizedVideoSource::RemoveSink(
-      rtc::VideoSinkInterface<webrtc::VideoFrame> * sink) {
+      webrtc::VideoSinkInterface<webrtc::VideoFrame> * sink) {
     broadcaster_.RemoveSink(sink);
     UpdateVideoAdapter();
   }
 
-  rtc::VideoSinkWants CustomizedVideoSource::GetSinkWants() {
+  webrtc::VideoSinkWants CustomizedVideoSource::GetSinkWants() {
     return broadcaster_.wants();
   }
 

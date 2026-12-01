@@ -13,8 +13,10 @@
 #include "webrtc/rtc_base/time_utils.h"
 #include "webrtc/rtc_base/thread.h"
 #include "webrtc/system_wrappers/include/clock.h"
-#include "webrtc/system_wrappers/include/sleep.h"
-using namespace rtc;
+// M151: system_wrappers/include/sleep.h was removed; the remaining
+// sleep helper is Thread::SleepMs.
+#include "rtc_base/thread.h"
+using namespace webrtc;
 namespace owt {
 namespace base {
 /////////////////////////////////////////////////////////////////////
@@ -76,7 +78,7 @@ bool BasicWindowCapturer::CaptureThreadProcess() {
     need_sleep_ms_ = 33 - cost_ms;
     if (need_sleep_ms_ > 0) {
       current_time = clock_->CurrentNtpInMilliseconds();
-      webrtc::SleepMs(need_sleep_ms_);
+      webrtc::Thread::SleepMs(need_sleep_ms_);
       real_sleep_ms_ = clock_->CurrentNtpInMilliseconds() - current_time;
     } else {
       RTC_LOG(LS_WARNING)
@@ -89,9 +91,9 @@ bool BasicWindowCapturer::CaptureThreadProcess() {
 
 void BasicWindowCapturer::InitOnWorkerThread() {
   if (capture_thread_.empty()) {
-    capture_thread_ = rtc::PlatformThread::SpawnJoinable(
+    capture_thread_ = webrtc::PlatformThread::SpawnJoinable(
         [this] { WindowCaptureThreadFunc(this); }, "WindowCaptureThread",
-        rtc::ThreadAttributes().SetPriority(rtc::ThreadPriority::kHigh));
+        webrtc::ThreadAttributes().SetPriority(webrtc::ThreadPriority::kHigh));
   }
 }
 
@@ -289,7 +291,7 @@ void BasicWindowCapturer::OnCaptureResult(
       webrtc::VideoFrame::Builder()
           .set_video_frame_buffer(frame_buffer_)
           .set_timestamp_rtp(0)
-          .set_timestamp_ms(rtc::TimeMillis())
+          .set_timestamp_ms(webrtc::TimeMillis())
           .set_rotation(webrtc::kVideoRotation_0)
           .build();
 

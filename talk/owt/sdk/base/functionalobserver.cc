@@ -13,11 +13,11 @@ FunctionalCreateSessionDescriptionObserver::
         std::function<void(webrtc::SessionDescriptionInterface*)> on_success,
         std::function<void(const std::string&)> on_failure)
     : on_success_(on_success), on_failure_(on_failure) {}
-rtc::scoped_refptr<FunctionalCreateSessionDescriptionObserver>
+webrtc::scoped_refptr<FunctionalCreateSessionDescriptionObserver>
 FunctionalCreateSessionDescriptionObserver::Create(
     std::function<void(webrtc::SessionDescriptionInterface*)> on_success,
     std::function<void(const std::string&)> on_failure) {
-  return rtc::make_ref_counted<FunctionalCreateSessionDescriptionObserver>(on_success, on_failure);
+  return webrtc::make_ref_counted<FunctionalCreateSessionDescriptionObserver>(on_success, on_failure);
 }
 void FunctionalCreateSessionDescriptionObserver::OnSuccess(
     webrtc::SessionDescriptionInterface* desc) {
@@ -36,11 +36,11 @@ FunctionalSetSessionDescriptionObserver::
         std::function<void()> on_success,
         std::function<void(const std::string&)> on_failure)
     : on_success_(on_success), on_failure_(on_failure) {}
-rtc::scoped_refptr<FunctionalSetSessionDescriptionObserver>
+webrtc::scoped_refptr<FunctionalSetSessionDescriptionObserver>
 FunctionalSetSessionDescriptionObserver::Create(
     std::function<void()> on_success,
     std::function<void(const std::string&)> on_failure) {
-  return rtc::make_ref_counted<FunctionalSetSessionDescriptionObserver>(on_success, on_failure);
+  return webrtc::make_ref_counted<FunctionalSetSessionDescriptionObserver>(on_success, on_failure);
 }
 void FunctionalSetSessionDescriptionObserver::OnSuccess() {
   if (on_success_ != nullptr) {
@@ -58,10 +58,10 @@ FunctionalSetRemoteDescriptionObserver::FunctionalSetRemoteDescriptionObserver(
     std::function<void(webrtc::RTCError error)> on_complete)
     : on_complete_(on_complete) {}
 
-rtc::scoped_refptr<FunctionalSetRemoteDescriptionObserver>
+webrtc::scoped_refptr<FunctionalSetRemoteDescriptionObserver>
 FunctionalSetRemoteDescriptionObserver::Create(
     std::function<void(webrtc::RTCError error)> on_complete) {
-  return rtc::make_ref_counted<FunctionalSetRemoteDescriptionObserver>(
+  return webrtc::make_ref_counted<FunctionalSetRemoteDescriptionObserver>(
       on_complete);
 }
 
@@ -75,9 +75,9 @@ void FunctionalSetRemoteDescriptionObserver::OnSetRemoteDescriptionComplete(
 FunctionalStatsObserver::FunctionalStatsObserver(
     std::function<void(std::shared_ptr<ConnectionStats>)> on_complete)
     : on_complete_(on_complete) {}
-rtc::scoped_refptr<FunctionalStatsObserver> FunctionalStatsObserver::Create(
+webrtc::scoped_refptr<FunctionalStatsObserver> FunctionalStatsObserver::Create(
     std::function<void(std::shared_ptr<ConnectionStats>)> on_complete) {
-  return rtc::make_ref_counted<FunctionalStatsObserver>(on_complete);
+  return webrtc::make_ref_counted<FunctionalStatsObserver>(on_complete);
 }
 void FunctionalStatsObserver::OnComplete(const webrtc::StatsReports& reports) {
   if (on_complete_ != nullptr) {
@@ -281,10 +281,10 @@ IceCandidateType FunctionalStatsObserver::GetCandidateType(const std::string& ty
   return IceCandidateType::kUnknown;
 }
 TransportProtocolType FunctionalStatsObserver::GetTransportProtocolType(const std::string& protocol) {
-  if (protocol == cricket::UDP_PROTOCOL_NAME) {
+  if (protocol == webrtc::UDP_PROTOCOL_NAME) {
     return TransportProtocolType::kUdp;
   }
-  if (protocol == cricket::TCP_PROTOCOL_NAME) {
+  if (protocol == webrtc::TCP_PROTOCOL_NAME) {
     return TransportProtocolType::kTcp;
   }
   RTC_DCHECK(false);
@@ -347,10 +347,10 @@ FunctionalStatsObserver::ReportType FunctionalStatsObserver::GetReportType(
   } else
     return REPORT_TYPE_UKNOWN;
 }
-rtc::scoped_refptr<FunctionalNativeStatsObserver>
+webrtc::scoped_refptr<FunctionalNativeStatsObserver>
 FunctionalNativeStatsObserver::Create(
     std::function<void(const webrtc::StatsReports& reports)> on_complete) {
-  return rtc::make_ref_counted<FunctionalNativeStatsObserver>(on_complete);
+  return webrtc::make_ref_counted<FunctionalNativeStatsObserver>(on_complete);
 }
 void FunctionalNativeStatsObserver::OnComplete(
     const webrtc::StatsReports& reports) {
@@ -360,16 +360,16 @@ void FunctionalNativeStatsObserver::OnComplete(
   on_complete_(reports);
 }
 
-rtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback>
+webrtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback>
 FunctionalStandardRTCStatsCollectorCallback::Create(
     std::function<void(std::shared_ptr<owt::base::RTCStatsReport>)>
         on_stats_delivered) {
-  return rtc::make_ref_counted<FunctionalStandardRTCStatsCollectorCallback>(
+  return webrtc::make_ref_counted<FunctionalStandardRTCStatsCollectorCallback>(
       std::move(on_stats_delivered));
 }
 
 void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
-    const rtc::scoped_refptr<const webrtc::RTCStatsReport>& report) {
+    const webrtc::scoped_refptr<const webrtc::RTCStatsReport>& report) {
   if (!on_stats_delivered_)
     return;
 
@@ -383,17 +383,17 @@ void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
       auto& webrtc_stats = stats.cast_to<webrtc::RTCDataChannelStats>();
       std::unique_ptr<owt::base::RTCDataChannelStats> stat =
           std::make_unique<owt::base::RTCDataChannelStats>(
-              stats.id(), webrtc_stats.timestamp_us(),
-              webrtc_stats.label.is_defined()
-                  ? webrtc_stats.label.ValueToString()
+              stats.id(), webrtc_stats.timestamp().us(),
+              webrtc_stats.label.has_value()
+                  ? webrtc_stats.label.value()
                   : "",
-              webrtc_stats.protocol.is_defined()
-                  ? webrtc_stats.protocol.ValueToString()
+              webrtc_stats.protocol.has_value()
+                  ? webrtc_stats.protocol.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, data_channel_identifier, int32_t,
                                          (-1)),
-              webrtc_stats.state.is_defined()
-                  ? webrtc_stats.state.ValueToString()
+              webrtc_stats.state.has_value()
+                  ? webrtc_stats.state.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, messages_sent, uint32_t,
                                          0),
@@ -407,18 +407,18 @@ void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
       auto& webrtc_stats = stats.cast_to<webrtc::RTCIceCandidatePairStats>();
       std::unique_ptr<owt::base::RTCIceCandidatePairStats> stat =
           std::make_unique<owt::base::RTCIceCandidatePairStats>(
-              webrtc_stats.id(), webrtc_stats.timestamp_us(),
-              webrtc_stats.transport_id.is_defined()
-                  ? webrtc_stats.transport_id.ValueToString()
+              webrtc_stats.id(), webrtc_stats.timestamp().us(),
+              webrtc_stats.transport_id.has_value()
+                  ? webrtc_stats.transport_id.value()
                   : "",
-              webrtc_stats.local_candidate_id.is_defined()
-                  ? webrtc_stats.local_candidate_id.ValueToString()
+              webrtc_stats.local_candidate_id.has_value()
+                  ? webrtc_stats.local_candidate_id.value()
                   : "",
-              webrtc_stats.remote_candidate_id.is_defined()
-                  ? webrtc_stats.remote_candidate_id.ValueToString()
+              webrtc_stats.remote_candidate_id.has_value()
+                  ? webrtc_stats.remote_candidate_id.value()
                   : "",
-              webrtc_stats.state.is_defined()
-                  ? webrtc_stats.state.ValueToString()
+              webrtc_stats.state.has_value()
+                  ? webrtc_stats.state.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, priority, uint64_t, 0),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, nominated, bool, false),
@@ -445,22 +445,36 @@ void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, consent_requests_sent,
                                          uint64_t, 0));
       reports->AddStats(std::move(stat));
+    // M151: the "track" stats object is gone.
+    //
+    // webrtc::RTCMediaStreamTrackStats was removed upstream -- the W3C spec
+    // deprecated track stats in favour of media-source plus
+    // inbound-rtp/outbound-rtp, and WebRTC deleted the class. Nothing emits a
+    // "track" stats object any more, so this branch could never fire even if
+    // it still compiled.
+    //
+    // BEHAVIOUR CHANGE: owt::base::RTCMediaStreamTrackStats is part of OWT's
+    // public stats API and will now never be reported. Callers that read it
+    // must move to the media-source / inbound-rtp / outbound-rtp stats.
+    // Kept here, disabled rather than deleted, so the field mapping is
+    // recoverable if someone reimplements it on the replacement objects.
+#if 0  // webrtc::RTCMediaStreamTrackStats no longer exists
     } else if (strcmp(stats.type(), RTCStatsType::kTrack) == 0) {
       auto& webrtc_stats = stats.cast_to<webrtc::RTCMediaStreamTrackStats>();
       std::unique_ptr<owt::base::RTCMediaStreamTrackStats> stat =
           std::make_unique<owt::base::RTCMediaStreamTrackStats>(
-              webrtc_stats.id(), webrtc_stats.timestamp_us(),
-              webrtc_stats.track_identifier.is_defined()
-                  ? webrtc_stats.track_identifier.ValueToString()
+              webrtc_stats.id(), webrtc_stats.timestamp().us(),
+              webrtc_stats.track_identifier.has_value()
+                  ? webrtc_stats.track_identifier.value()
                   : "",
-              webrtc_stats.media_source_id.is_defined()
-                  ? webrtc_stats.media_source_id.ValueToString()
+              webrtc_stats.media_source_id.has_value()  // M151: outbound stats reference the media source, not a track id
+                  ? webrtc_stats.media_source_id.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, remote_source, bool,
                                          false),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, ended, bool, false),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, detached, bool, false),
-              webrtc_stats.kind.is_defined() ? webrtc_stats.kind.ValueToString()
+              webrtc_stats.kind.has_value() ? webrtc_stats.kind.value()
                                              : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, jitter_buffer_delay,
                                          double, -1),
@@ -524,25 +538,26 @@ void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
               OWT_STATS_VALUE_OR_DEFAULT(
                   webrtc_stats, sum_squared_frame_durations, double, 0));
       reports->AddStats(std::move(stat));
+#endif
     } else if (strcmp(stats.type(), RTCStatsType::kInboundRTP) == 0) {
-      auto& webrtc_stats = stats.cast_to<webrtc::RTCInboundRTPStreamStats>();
+      auto& webrtc_stats = stats.cast_to<webrtc::RTCInboundRtpStreamStats>();
       std::unique_ptr<owt::base::RTCInboundRTPStreamStats> stat =
           std::make_unique<owt::base::RTCInboundRTPStreamStats>(
-              webrtc_stats.id(), webrtc_stats.timestamp_us(),
+              webrtc_stats.id(), webrtc_stats.timestamp().us(),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, ssrc, uint32_t, 0),
-              webrtc_stats.media_type.is_defined()
-                  ? webrtc_stats.media_type.ValueToString()
+              webrtc_stats.kind.has_value()
+                  ? webrtc_stats.kind.value()
                   : "",
-              webrtc_stats.kind.is_defined() ? webrtc_stats.kind.ValueToString()
+              webrtc_stats.kind.has_value() ? webrtc_stats.kind.value()
                                              : "",
-              webrtc_stats.track_id.is_defined()
-                  ? webrtc_stats.track_id.ValueToString()
+              webrtc_stats.track_identifier.has_value()
+                  ? webrtc_stats.track_identifier.value()
                   : "",
-              webrtc_stats.transport_id.is_defined()
-                  ? webrtc_stats.transport_id.ValueToString()
+              webrtc_stats.transport_id.has_value()
+                  ? webrtc_stats.transport_id.value()
                   : "",
-              webrtc_stats.codec_id.is_defined()
-                  ? webrtc_stats.codec_id.ValueToString()
+              webrtc_stats.codec_id.has_value()
+                  ? webrtc_stats.codec_id.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, fir_count, uint32_t, 0),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, pli_count, uint32_t, 0),
@@ -575,44 +590,44 @@ void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
                                          double, 0),
               OWT_STATS_VALUE_OR_DEFAULT(
                   webrtc_stats, total_squared_inter_frame_delay, double, 0),
-              webrtc_stats.content_type.is_defined()
-                  ? webrtc_stats.content_type.ValueToString()
+              webrtc_stats.content_type.has_value()
+                  ? webrtc_stats.content_type.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(
                   webrtc_stats, estimated_playout_timestamp, double, 0),
-              webrtc_stats.decoder_implementation.is_defined()
-                  ? webrtc_stats.decoder_implementation.ValueToString()
+              webrtc_stats.decoder_implementation.has_value()
+                  ? webrtc_stats.decoder_implementation.value()
                   : "");
       reports->AddStats(std::move(stat));
     } else if (strcmp(stats.type(), RTCStatsType::kOutboundRTP) == 0) {
-      auto& webrtc_stats = stats.cast_to<webrtc::RTCOutboundRTPStreamStats>();
+      auto& webrtc_stats = stats.cast_to<webrtc::RTCOutboundRtpStreamStats>();
       std::unique_ptr<owt::base::RTCOutboundRTPStreamStats> stat =
           std::make_unique<owt::base::RTCOutboundRTPStreamStats>(
-              webrtc_stats.id(), webrtc_stats.timestamp_us(),
+              webrtc_stats.id(), webrtc_stats.timestamp().us(),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, ssrc, uint32_t, 0),
-              webrtc_stats.media_type.is_defined()
-                  ? webrtc_stats.media_type.ValueToString()
+              webrtc_stats.kind.has_value()
+                  ? webrtc_stats.kind.value()
                   : "",
-              webrtc_stats.kind.is_defined() ? webrtc_stats.kind.ValueToString()
+              webrtc_stats.kind.has_value() ? webrtc_stats.kind.value()
                                              : "",
-              webrtc_stats.track_id.is_defined()
-                  ? webrtc_stats.track_id.ValueToString()
+              webrtc_stats.media_source_id.has_value()
+                  ? webrtc_stats.media_source_id.value()
                   : "",
-              webrtc_stats.transport_id.is_defined()
-                  ? webrtc_stats.transport_id.ValueToString()
+              webrtc_stats.transport_id.has_value()
+                  ? webrtc_stats.transport_id.value()
                   : "",
-              webrtc_stats.codec_id.is_defined()
-                  ? webrtc_stats.codec_id.ValueToString()
+              webrtc_stats.codec_id.has_value()
+                  ? webrtc_stats.codec_id.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, fir_count, uint32_t, 0),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, pli_count, uint32_t, 0),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, nack_count, uint32_t, 0),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, qp_sum, uint64_t, 0),
-              webrtc_stats.media_source_id.is_defined()
-                  ? webrtc_stats.media_source_id.ValueToString()
+              webrtc_stats.media_source_id.has_value()
+                  ? webrtc_stats.media_source_id.value()
                   : "",
-              webrtc_stats.remote_id.is_defined()
-                  ? webrtc_stats.remote_id.ValueToString()
+              webrtc_stats.remote_id.has_value()
+                  ? webrtc_stats.remote_id.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, packets_sent, uint32_t,
                                          0),
@@ -635,17 +650,17 @@ void FunctionalStandardRTCStatsCollectorCallback::OnStatsDelivered(
                   webrtc_stats, total_encoded_bytes_target, uint64_t, 0),
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, total_packet_send_delay,
                                          double, 0),
-              webrtc_stats.quality_limitation_reason.is_defined()
-                  ? webrtc_stats.quality_limitation_reason.ValueToString()
+              webrtc_stats.quality_limitation_reason.has_value()
+                  ? webrtc_stats.quality_limitation_reason.value()
                   : "",
               OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats,
                                          quality_limitation_resolution_changes,
                                          uint32_t, 0),
-              webrtc_stats.content_type.is_defined()
-                  ? webrtc_stats.content_type.ValueToString()
+              webrtc_stats.content_type.has_value()
+                  ? webrtc_stats.content_type.value()
                   : "",
-              webrtc_stats.encoder_implementation.is_defined()
-                  ? webrtc_stats.encoder_implementation.ValueToString()
+              webrtc_stats.encoder_implementation.has_value()
+                  ? webrtc_stats.encoder_implementation.value()
                   : "");
       reports->AddStats(std::move(stat));
     }

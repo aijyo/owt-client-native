@@ -11,7 +11,6 @@
 #ifdef OWT_USE_FFMPEG
 extern "C" {
 #include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/error.h>
 }  // extern "C"

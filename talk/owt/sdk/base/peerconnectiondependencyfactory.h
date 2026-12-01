@@ -13,6 +13,8 @@
 #include "webrtc/sdk/media_constraints.h"
 #include "webrtc/rtc_base/network.h"
 #include "webrtc/p2p/base/basic_packet_socket_factory.h"
+#include <optional>
+#include "api/environment/environment.h"
 namespace owt {
 namespace base {
 using webrtc::MediaStreamInterface;
@@ -23,57 +25,57 @@ using webrtc::VideoTrackInterface;
 using webrtc::VideoTrackSourceInterface;
 using webrtc::PeerConnectionFactoryInterface;
 using webrtc::MediaConstraints;
-using rtc::scoped_refptr;
-using rtc::Thread;
+using webrtc::scoped_refptr;
+using webrtc::Thread;
 // PeerConnectionThread allows blocking calls so other thread can invoke
 // synchronized methods on this thread.
-class PeerConnectionThread : public rtc::Thread {
+class PeerConnectionThread : public webrtc::Thread {
  public:
   void Run() override;
   ~PeerConnectionThread() override;
 };
 // Object factory for WebRTC PeerConnections.
-class PeerConnectionDependencyFactory : public rtc::RefCountInterface {
+class PeerConnectionDependencyFactory : public webrtc::RefCountInterface {
  public:
   // Get a PeerConnectionDependencyFactory instance. It doesn't create a new
   // instance. It always return the same instance.
   static PeerConnectionDependencyFactory* Get();
-  rtc::scoped_refptr<webrtc::PeerConnectionInterface> CreatePeerConnection(
+  webrtc::scoped_refptr<webrtc::PeerConnectionInterface> CreatePeerConnection(
       const webrtc::PeerConnectionInterface::RTCConfiguration& config,
       webrtc::PeerConnectionObserver* observer);
-  rtc::scoped_refptr<MediaStreamInterface> CreateLocalMediaStream(
+  webrtc::scoped_refptr<MediaStreamInterface> CreateLocalMediaStream(
       const std::string& label);
-  rtc::scoped_refptr<AudioTrackInterface> CreateLocalAudioTrack(
+  webrtc::scoped_refptr<AudioTrackInterface> CreateLocalAudioTrack(
       const std::string& id);
   // Make it public to allow passing in user-defined AudioSource.
-  rtc::scoped_refptr<AudioTrackInterface> CreateLocalAudioTrack(
+  webrtc::scoped_refptr<AudioTrackInterface> CreateLocalAudioTrack(
       const std::string& id,
       webrtc::AudioSourceInterface* audio_source);
-  rtc::scoped_refptr<VideoTrackInterface> CreateLocalVideoTrack(
+  webrtc::scoped_refptr<VideoTrackInterface> CreateLocalVideoTrack(
       const std::string& id,
       webrtc::VideoTrackSourceInterface* video_source);
-  rtc::scoped_refptr<AudioSourceInterface> CreateAudioSource(
-      const cricket::AudioOptions& options);
+  webrtc::scoped_refptr<AudioSourceInterface> CreateAudioSource(
+      const webrtc::AudioOptions& options);
   // Returns current |pc_factory_|.
-  rtc::scoped_refptr<PeerConnectionFactoryInterface> PeerConnectionFactory()
+  webrtc::scoped_refptr<PeerConnectionFactoryInterface> PeerConnectionFactory()
       const;
   // Returns |signaling_thread_| for testing.
-  rtc::Thread* SignalingThreadForTesting();
+  webrtc::Thread* SignalingThreadForTesting();
   ~PeerConnectionDependencyFactory() override;
  protected:
   explicit PeerConnectionDependencyFactory();
-  virtual const rtc::scoped_refptr<PeerConnectionFactoryInterface>&
+  virtual const webrtc::scoped_refptr<PeerConnectionFactoryInterface>&
   GetPeerConnectionFactory();
  private:
   // Create a PeerConnectionDependencyFactory instance.
-  // static rtc::scoped_refptr<PeerConnectionDependencyFactory> Create();
+  // static webrtc::scoped_refptr<PeerConnectionDependencyFactory> Create();
   void CreatePeerConnectionFactory();
   void CreatePeerConnectionFactoryOnCurrentThread();
-  rtc::scoped_refptr<webrtc::PeerConnectionInterface>
+  webrtc::scoped_refptr<webrtc::PeerConnectionInterface>
   CreatePeerConnectionOnCurrentThread(
       const webrtc::PeerConnectionInterface::RTCConfiguration& config,
       webrtc::PeerConnectionObserver* observer);
-  rtc::scoped_refptr<webrtc::AudioDeviceModule>
+  webrtc::scoped_refptr<webrtc::AudioDeviceModule>
   CreateCustomizedAudioDeviceModuleOnCurrentThread();
 
   scoped_refptr<PeerConnectionFactoryInterface> pc_factory_;
@@ -83,22 +85,27 @@ class PeerConnectionDependencyFactory : public rtc::RefCountInterface {
   std::unique_ptr<Thread> pc_thread_;
   // This thread performs all callbacks.
   std::unique_ptr<Thread> callback_thread_;
-  std::unique_ptr<rtc::Thread> worker_thread;
-  std::unique_ptr<rtc::Thread> signaling_thread;
-  std::unique_ptr<rtc::Thread> network_thread;
+  std::unique_ptr<webrtc::Thread> worker_thread;
+  std::unique_ptr<webrtc::Thread> signaling_thread;
+  std::unique_ptr<webrtc::Thread> network_thread;
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   bool render_hardware_acceleration_enabled_;  // Enabling HW acceleration for
                                                // VP8, H.264 & HEVC enc/dec
 #endif
   bool encoded_frame_;
   std::string field_trial_;
+  // M151: several WebRTC constructors now take a const Environment& --
+  // BasicPortAllocator, CreateWindowsCoreAudioAudioDeviceModule,
+  // AudioDeviceBuffer. Build one here, carrying the field trials, and reuse
+  // it so every component sees the same clock/task queue/trials.
+  std::optional<webrtc::Environment> env_;
 #if defined(WEBRTC_WIN)
   std::unique_ptr<webrtc::ScopedCOMInitializer> com_initializer_;
   std::unique_ptr<webrtc::TaskQueueFactory> task_queue_factory_;
 #endif
-  std::unique_ptr<rtc::SocketFactory> socket_factory_;
-  std::shared_ptr<rtc::BasicNetworkManager> network_manager_;
-  std::shared_ptr<rtc::BasicPacketSocketFactory> packet_socket_factory_;
+  std::unique_ptr<webrtc::SocketFactory> socket_factory_;
+  std::shared_ptr<webrtc::BasicNetworkManager> network_manager_;
+  std::shared_ptr<webrtc::BasicPacketSocketFactory> packet_socket_factory_;
 };
 }
 }  // namespace owt

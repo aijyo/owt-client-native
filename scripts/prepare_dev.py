@@ -1,67 +1,88 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # Copyright (C) <2018> Intel Corporation
-#
 # SPDX-License-Identifier: Apache-2.0
+"""Apply the dependency patches required by the embedded WebRTC layout."""
 
-"""
-Prepare development environment.
-"""
-
-import os
-import shutil
-import sys
+import argparse
+from pathlib import Path
 import subprocess
+import sys
 
-HOME_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-PATCH_PATH = os.path.join(HOME_PATH, 'talk', 'owt', 'patches')
-TESTING_PATH = os.path.join(HOME_PATH, 'testing')
-THIRD_PARTY_PATH = os.path.join(HOME_PATH, 'third_party')
-LIBSRTP_PATH = os.path.join(THIRD_PARTY_PATH, 'libsrtp')
-FFMPEG_PATH = os.path.join(THIRD_PARTY_PATH, 'ffmpeg')
-LIBVPX_PATH = os.path.join(THIRD_PARTY_PATH, 'libvpx')
-LIBVPX_SOURCE_PATH = os.path.join(LIBVPX_PATH, 'source/libvpx')
-WEBRTC_OVERRIDES_PATH = os.path.join(THIRD_PARTY_PATH, 'webrtc_overrides')
-BUILD_PATH = os.path.join(HOME_PATH, 'build')
-CONFIG_PATH = os.path.join(BUILD_PATH, 'config')
-TOOL_PATH = os.path.join(HOME_PATH, 'tools')
-BASE_PATH = os.path.join(HOME_PATH, 'base')
-platform = os.name
-useShell = False
-if (platform == "nt"):
-  useShell = True
+from gen_deps_from_webrtc import pinned_revision
 
-# list each patch to be applied along with path where it should be applied
-patchList = [
-    ('0001-Export-WebRTC-symbols-on-iOS.patch', BUILD_PATH),
-    ('0002-Enable-C-20-on-iOS.patch', BUILD_PATH),
-    ('0003-Enable-C-20-for-all-platforms-but-LaCrOS-and-Fuchsia.patch', BUILD_PATH),
-    ('0004-Allow-third-party-repositories-to-disable-C-20-for-M.patch', BUILD_PATH),
-    ('0005-Apply-Wno-shadow-for-clang-only.patch', THIRD_PARTY_PATH),
-    ('0006-Fix-FFMPEG-config-for-MSVC-build.patch', FFMPEG_PATH),
-    ('0007-Getting-install-build-deps-to-work-on-Ubuntu-22.04-L.patch', BUILD_PATH),
-    ('0008-Allow-ffmpeg_branding-OWT.patch', FFMPEG_PATH),
-    ('0009-Add-an-GN-variable-for-using-BoringSSL.patch', LIBSRTP_PATH),
-    ('0010-Roll-clang-llvmorg-18-init-12938-geb1d5065.patch', TOOL_PATH),
-    ('0011-Suppress-some-warnings-for-clang-18.patch', BUILD_PATH),
-]
 
-def _patch(ignoreFailures=False):
-    for patchName, applyPath in patchList:
-        if (subprocess.call(['git', 'am', os.path.join(PATCH_PATH, patchName)],
-                            shell=useShell, cwd=applyPath)) != 0:
-            if (ignoreFailures):
-                subprocess.call(['git', 'am', '--skip'], shell=useShell,
-                                cwd=applyPath)
-            else:
-                sys.exit(1)
-    # create empty gclient_args.gni under bulid/config if not already
-    gclientArgPath = os.path.join(CONFIG_PATH, 'gclient_args.gni')
-    if not os.path.isfile(gclientArgPath):
-        open(gclientArgPath, "w").close()
+ROOT = Path(__file__).resolve().parents[1]
+PATCH_DIR = ROOT / "talk/owt/patches/m151"
 
-def main(argv):
-  _patch()
-  return 0
 
-if __name__ == '__main__':
-  sys.exit(main(sys.argv[1:]))
+def apply_patches(check_only, before_sync):
+    repo = ROOT / "third_party/webrtc"
+    if not (repo / ".git").exists():
+        if before_sync:
+            return
+        sys.exit("Missing third_party/webrtc checkout. Run gclient sync first.")
+    git = ["git", "-C", str(repo)]
+    head = subprocess.run(git + ["rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
+    if head.returncode:
+        if before_sync and subprocess.run(git + ["symbolic-ref", "-q", "HEAD"],
+                                          capture_output=True).returncode == 0:
+            return  # An interrupted first fetch can leave an unborn branch.
+        sys.exit(head.stderr.strip())
+    if before_sync:
+        # A clean older checkout may predate every patch in this SDK.
+        diff = subprocess.run(git + ["diff", "--quiet", "HEAD", "--"])
+        if diff.returncode == 0:
+            return
+        if diff.returncode != 1:
+            diff.check_returncode()
+    else:
+        expected = pinned_revision()
+        if head.stdout.strip() != expected:
+            sys.exit(f"WebRTC revision {head.stdout.strip()} differs from the expected {expected}")
+
+    git_apply = git + ["apply", "--whitespace=nowarn"]
+    pending = []
+    for name in ("webrtc-gn.patch", "webrtc-landmines.patch", "webrtc-gn-logs.patch"):
+        patch = str(PATCH_DIR / name)
+        reverse = subprocess.run(git_apply + ["--reverse", "--check", patch],
+                                 capture_output=True)
+        if reverse.returncode == 0:
+            if before_sync:
+                # Reverse only unstaged hunks. An equivalent change already in
+                # the index belongs to the checkout or to its user.
+                in_index = subprocess.run(git_apply + ["--cached", "--reverse", "--check", patch],
+                                          capture_output=True)
+                if in_index.returncode == 0:
+                    continue
+                baseline = subprocess.run(git_apply + ["--cached", "--check", patch],
+                                          capture_output=True, text=True)
+                if baseline.returncode:
+                    sys.exit(f"Index conflicts with {name}; dependency files were left intact.")
+                pending.append(patch)
+            continue
+        forward = subprocess.run(git_apply + ["--check", patch],
+                                 capture_output=True, text=True)
+        if forward.returncode:
+            sys.exit(f"Cannot apply {name} to {repo}:\n{forward.stderr.strip()}")
+        if not before_sync:
+            pending.append(patch)
+    if before_sync:
+        if pending:
+            subprocess.run(git_apply + ["--reverse", *reversed(pending)], check=True)
+            print("Removed OWT dependency patches before sync.")
+        return
+    if pending and check_only:
+        sys.exit("Missing dependency patches: " + ", ".join(Path(p).name for p in pending))
+    if pending:
+        subprocess.run(git_apply + pending, check=True)
+    print("WebRTC dependency patches are in place.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="verify without modifying dependencies")
+    mode.add_argument("--before-sync", action="store_true",
+                      help="remove matching OWT working-tree patches before gclient sync")
+    args = parser.parse_args()
+    apply_patches(args.check, args.before_sync)

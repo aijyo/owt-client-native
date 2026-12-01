@@ -29,6 +29,7 @@ namespace sio{
 }
 namespace webrtc{
   class StatsReport;
+  class TaskQueueBase;
 }
 namespace owt {
 namespace base {
@@ -500,7 +501,7 @@ class OWT_EXPORT ConferenceClient final
   ConferenceClientConfiguration configuration_;
   // Queue for callbacks and events. Shared among ConferenceClient and all of
   // it's ConferencePeerConnectionChannels or ConferenceWebTransportChannels
-  std::shared_ptr<rtc::TaskQueue> event_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
   std::shared_ptr<ConferenceSocketSignalingChannel> signaling_channel_;
   std::mutex observer_mutex_;
   bool signaling_channel_connected_;

@@ -37,7 +37,7 @@ int EncodedVideoEncoder::Encode(
     const webrtc::VideoFrame& input_image,
     const webrtc::CodecSpecificInfo* codec_specific_info,
     const std::vector<webrtc::FrameType>* frame_types) {
-  rtc::scoped_refptr<webrtc::VideoFrameBuffer> video_frame_buffer(
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> video_frame_buffer(
       input_image.video_frame_buffer());
   if (video_frame_buffer == nullptr) {
     return WEBRTC_VIDEO_CODEC_ERROR;
@@ -72,7 +72,7 @@ int EncodedVideoEncoder::Encode(
   encodedframe._frameType = is_keyframe ? webrtc::kKeyFrame :
   webrtc::kDeltaFrame;*/
   encodedframe.capture_time_ms_ = input_image.render_time_ms();
-  encodedframe._timeStamp = input_image.timestamp();
+  encodedframe._timeStamp = input_image.rtp_timestamp();
   webrtc::CodecSpecificInfo info;
   memset(&info, 0, sizeof(info));
   info.codecType = codecType_;

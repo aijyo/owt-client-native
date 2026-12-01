@@ -9,6 +9,7 @@
 #include "webrtc/modules/video_coding/include/video_codec_interface.h"
 #include "webrtc/system_wrappers/include/clock.h"
 #include "talk/owt/sdk/include/cpp/owt/base/videodecoderinterface.h"
+#include "api/video_codecs/video_decoder.h"
 
 namespace owt {
 namespace base {

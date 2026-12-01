@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 #include "absl/strings/match.h"
+#include "api/environment/environment.h"
 #include "media/base/codec.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "modules/video_coding/codecs/vp8/include/vp8.h"
@@ -26,16 +27,17 @@ ExternalVideoDecoderFactory::ExternalVideoDecoderFactory() {
 ExternalVideoDecoderFactory::~ExternalVideoDecoderFactory() {}
 
 
-std::unique_ptr<webrtc::VideoDecoder> ExternalVideoDecoderFactory::CreateVideoDecoder(
-    const webrtc::SdpVideoFormat& format) {
+std::unique_ptr<webrtc::VideoDecoder> ExternalVideoDecoderFactory::Create(
+      const webrtc::Environment& env,
+      const webrtc::SdpVideoFormat& format) {
  
-  if (absl::EqualsIgnoreCase(format.name, cricket::kVp8CodecName) ||
-      absl::EqualsIgnoreCase(format.name, cricket::kH264CodecName)) {
+  if (absl::EqualsIgnoreCase(format.name, webrtc::kVp8CodecName) ||
+      absl::EqualsIgnoreCase(format.name, webrtc::kH264CodecName)) {
       return (std::unique_ptr<webrtc::VideoDecoder>)new MsdkVideoDecoder();
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kVp9CodecName)) {
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kVp9CodecName)) {
     return webrtc::VP9Decoder::Create();
 #ifdef WEBRTC_USE_H265
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kH265CodecName)) {
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kH265CodecName)) {
     //return MSDKVideoDecoder::Create(cricket::VideoCodec(format));
 #endif
   }
@@ -46,7 +48,7 @@ std::vector<webrtc::SdpVideoFormat> ExternalVideoDecoderFactory::GetSupportedFor
     const {
   
   std::vector<webrtc::SdpVideoFormat> supported_codecs;
-  supported_codecs.push_back(webrtc::SdpVideoFormat(cricket::kVp8CodecName));
+  supported_codecs.push_back(webrtc::SdpVideoFormat(webrtc::kVp8CodecName));
   for (const webrtc::SdpVideoFormat& format : webrtc::SupportedVP9Codecs())
     supported_codecs.push_back(format);
   for (const webrtc::SdpVideoFormat& format : owt::base::CodecUtils::SupportedH264Codecs())

@@ -10,8 +10,10 @@
 #include "webrtc/rtc_base/checks.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/rtc_base/strings/json.h"
-#include "webrtc/rtc_base/task_queue.h"
-#include "webrtc/rtc_base/third_party/base64/base64.h"
+// M151: rtc_base/task_queue.h and the rtc::TaskQueue wrapper are gone.
+#include "api/task_queue/task_queue_base.h"
+#include "api/task_queue/task_queue_factory.h"
+#include "rtc_base/base64.h"
 #include "talk/owt/sdk/base/eventtrigger.h"
 #include "talk/owt/sdk/base/stringutils.h"
 #include "talk/owt/sdk/include/cpp/owt/base/stream.h"
@@ -20,7 +22,7 @@
 #include "talk/owt/sdk/p2p/p2ppeerconnectionchannelobservercppimpl.h"
 #include "talk/owt/sdk/p2p/p2psignalingsenderimpl.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace p2p {
 
@@ -43,12 +45,12 @@ P2PClient::P2PClient(
   signaling_channel_->AddObserver(*this);
   auto task_queue_factory = webrtc::CreateDefaultTaskQueueFactory();
   event_queue_ =
-      std::make_unique<rtc::TaskQueue>(task_queue_factory->CreateTaskQueue(
-          "P2PClientEventQueue", webrtc::TaskQueueFactory::Priority::NORMAL));
+      task_queue_factory->CreateTaskQueue(
+          "P2PClientEventQueue", webrtc::TaskQueueFactory::Priority::NORMAL);
   signaling_queue_ =
-      std::make_unique<rtc::TaskQueue>(task_queue_factory->CreateTaskQueue(
+      task_queue_factory->CreateTaskQueue(
           "P2PClientSignalingQueue",
-          webrtc::TaskQueueFactory::Priority::NORMAL));
+          webrtc::TaskQueueFactory::Priority::NORMAL);
 }
 
 P2PClient::~P2PClient() = default;
@@ -262,7 +264,7 @@ void P2PClient::OnSignalingMessage(const std::string& message,
       return;
     }
     std::string message_type;
-    rtc::GetStringFromJsonObject(json_message, kMessageTypeKey, &message_type);
+    webrtc::GetStringFromJsonObject(json_message, kMessageTypeKey, &message_type);
     if (!that->IsPeerConnectionChannelCreated(remote_id)) {
       if (message_type == kChatClosed) {
         RTC_LOG(LS_WARNING) << "Non-existed chat cannot be stopped.";
@@ -270,9 +272,9 @@ void P2PClient::OnSignalingMessage(const std::string& message,
       }
     } else if (message_type == kChatSignal){
       Json::Value signal;
-      rtc::GetValueFromJsonObject(json_message, kMessageDataKey, &signal);
+      webrtc::GetValueFromJsonObject(json_message, kMessageDataKey, &signal);
       std::string sdp_type;
-      rtc::GetStringFromJsonObject(signal, kSessionDescriptionTypeKey, &sdp_type);
+      webrtc::GetStringFromJsonObject(signal, kSessionDescriptionTypeKey, &sdp_type);
       if (sdp_type == kSdpTypeOffer) {
         // If we don't have a PC before we receive an offer.
         auto pcc = that->GetPeerConnectionChannel(remote_id);

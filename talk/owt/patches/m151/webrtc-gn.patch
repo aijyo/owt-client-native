@@ -1,0 +1,219 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 3cbf3e4e4a164cb47c8534d0ca397d74d122db90..509723e92ae5ca0287dc39d6ea0876543b37e71d 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -141,15 +141,15 @@ if (rtc_include_tests) {
+     testonly = true
+     deps = [
+       ":webrtc_nonparallel_tests",
+-      "//call:call_tests",
+-      "//call/adaptation:resource_adaptation_tests",
+-      "//pc:peerconnection_unittests",
+-      "//test:test_support_unittests",
+-      "//video:video_tests",
+-      "//video/adaptation:video_adaptation_tests",
++      "//third_party/webrtc/call:call_tests",
++      "//third_party/webrtc/call/adaptation:resource_adaptation_tests",
++      "//third_party/webrtc/pc:peerconnection_unittests",
++      "//third_party/webrtc/test:test_support_unittests",
++      "//third_party/webrtc/video:video_tests",
++      "//third_party/webrtc/video/adaptation:video_adaptation_tests",
+     ]
+     if (rtc_desktop_capture_supported) {
+-      deps += [ "//modules/desktop_capture:xvfb_capture_tests" ]
++      deps += [ "//third_party/webrtc/modules/desktop_capture:xvfb_capture_tests" ]
+     }
+   }
+ }
+@@ -244,6 +244,18 @@ config("common_inherited_config") {
+       target_gen_dir,
+     ]
+   }
++  # OWT: WebRTC's sources include their own headers relative to the WebRTC
++  # OWT: root ("rtc_base/checks.h"), which only resolves when WebRTC *is* the
++  # OWT: source root. Upstream adds the root to the include path only under
++  # OWT: build_with_chromium; OWT relocates WebRTC the same way and needs the
++  # OWT: same treatment, or every WebRTC translation unit fails with
++  # OWT: "file not found".
++  if (build_with_owt) {
++    include_dirs = [
++      ".",
++      target_gen_dir,
++    ]
++  }
+   if (is_posix || is_fuchsia) {
+     defines += [ "WEBRTC_POSIX" ]
+   }
+@@ -391,7 +403,7 @@ config("common_config") {
+     ]
+   }
+ 
+-  if (build_with_chromium) {
++  if (build_with_chromium || build_with_owt) {  # OWT:
+     defines += [
+       # NOTICE: Since common_inherited_config is used in public_configs for our
+       # targets, there's no point including the defines in that config here.
+@@ -527,8 +539,9 @@ if (!build_with_chromium) {
+   rtc_static_library("webrtc") {
+     # Only the root target and the test should depend on this.
+     visibility = [
+-      "//:default",
+-      "//:webrtc_lib_link_test",
++      "//third_party/webrtc:default",
++      "//third_party/webrtc:webrtc_lib_link_test",
++      "//talk/owt",  # OWT: the whole point of this tree
+     ]
+ 
+     sources = []
+@@ -794,7 +807,7 @@ if (rtc_include_tests && !build_with_chromium) {
+ # Build target for standalone dcsctp
+ rtc_static_library("dcsctp") {
+   # Only the root target should depend on this.
+-  visibility = [ "//:default" ]
++  visibility = [ "//third_party/webrtc:default" ]
+   sources = []
+   complete_static_lib = true
+   suppressed_configs += [ "//build/config/compiler:thin_archive" ]
+diff --git a/rtc_base/BUILD.gn b/rtc_base/BUILD.gn
+index bd076c34f5b185873d43aa3be2aa9debceeee8ad..d988acdd50f8d6dfb8b0a7ed6fc58f251be725d6 100644
+--- a/rtc_base/BUILD.gn
++++ b/rtc_base/BUILD.gn
+@@ -902,7 +902,17 @@ config("rtc_json_suppressions") {
+ }
+ 
+ rtc_library("rtc_json") {
+-  testonly = true
++  # OWT: Upstream marked this testonly in M151 and restricted visibility to
++  # OWT: webrtc_default_visibility. OWT uses the helpers in rtc_base/strings/json.h
++  # OWT: in ~42 places (GetStringFromJsonObject, JsonValueToString, ...) from
++  # OWT: non-test code, so neither restriction can stand. The M108 fork carried
++  # OWT: visibility = [ "*", "//talk/owt::owt_deps" ] for the same reason.
++  # OWT:
++  # OWT: FOLLOW-UP: upstream calling these test-only is a signal they may be
++  # OWT: removed. They are thin wrappers over jsoncpp; OWT would be better off
++  # OWT: owning a copy (talk/owt/sdk/base/json_utils.*) and depending on
++  # OWT: //third_party/jsoncpp directly, which would drop this edit entirely.
++  visibility = [ "*" ]
+   public_configs = [ ":rtc_json_suppressions" ]
+   defines = []
+   sources = [
+diff --git a/rtc_tools/BUILD.gn b/rtc_tools/BUILD.gn
+index 4cb8e56ddd7914e5d5aeb4a7f7f9f118ca8bdf61..0d74f2808de0878ab9a374ecba5757de56aa40ec 100644
+--- a/rtc_tools/BUILD.gn
++++ b/rtc_tools/BUILD.gn
+@@ -115,7 +115,7 @@ rtc_library("video_quality_analysis") {
+ # is only required for Linux and Android.
+ if (!build_with_chromium && !build_with_mozilla && !is_win && !is_ios) {
+   action("frame_analyzer_host") {
+-    script = "//tools_webrtc/executable_host_build.py"
++    script = "//third_party/webrtc/tools_webrtc/executable_host_build.py"
+     outputs = [ "${root_out_dir}/frame_analyzer_host" ]
+     args = [
+       "--executable_name",
+@@ -380,10 +380,10 @@ if (!build_with_chromium) {
+         ":chart_proto",
+         ":event_log_visualizer_utils",
+         "../api/environment:environment_factory",
+-        "//api/units:time_delta",
+-        "//logging:rtc_event_log_parser",
+-        "//rtc_base:protobuf_utils",
+-        "//rtc_base:safe_conversions",
++        "//third_party/webrtc/api/units:time_delta",
++        "//third_party/webrtc/logging:rtc_event_log_parser",
++        "//third_party/webrtc/rtc_base:protobuf_utils",
++        "//third_party/webrtc/rtc_base:safe_conversions",
+         "//third_party/abseil-cpp/absl/strings",
+         "//third_party/abseil-cpp/absl/strings:string_view",
+       ]
+@@ -396,10 +396,10 @@ if (!build_with_chromium) {
+         ":chart_proto",
+         ":event_log_visualizer_bindings",
+         "../api/environment:force_test_environment",
+-        "//rtc_base:protobuf_utils",
+-        "//rtc_base/system:file_wrapper",
+-        "//test:fileutils",
+-        "//test:test_support",
++        "//third_party/webrtc/rtc_base:protobuf_utils",
++        "//third_party/webrtc/rtc_base/system:file_wrapper",
++        "//third_party/webrtc/test:fileutils",
++        "//third_party/webrtc/test:test_support",
+         "//third_party/abseil-cpp/absl/strings:string_view",
+       ]
+     }
+@@ -422,22 +422,22 @@ if (!build_with_chromium) {
+       "../api/video_codecs:scalability_mode",
+       "../rtc_base:checks",
+       "../rtc_base:stringutils",
+-      "//api:create_frame_generator",
+-      "//api:frame_generator_api",
+-      "//api/environment",
+-      "//api/environment:environment_factory",
+-      "//api/video:builtin_video_bitrate_allocator_factory",
+-      "//api/video_codecs:builtin_video_decoder_factory",
+-      "//api/video_codecs:builtin_video_encoder_factory",
+-      "//api/video_codecs:video_codecs_api",
+-      "//common_video",
+-      "//media:media_constants",
+-      "//modules/video_coding:video_codec_interface",
+-      "//modules/video_coding:video_coding_utility",
+-      "//modules/video_coding/codecs/av1:av1_svc_config",
+-      "//modules/video_coding/svc:scalability_mode_util",
+-      "//rtc_base:logging",
+-      "//test:y4m_frame_generator",
++      "//third_party/webrtc/api:create_frame_generator",
++      "//third_party/webrtc/api:frame_generator_api",
++      "//third_party/webrtc/api/environment",
++      "//third_party/webrtc/api/environment:environment_factory",
++      "//third_party/webrtc/api/video:builtin_video_bitrate_allocator_factory",
++      "//third_party/webrtc/api/video_codecs:builtin_video_decoder_factory",
++      "//third_party/webrtc/api/video_codecs:builtin_video_encoder_factory",
++      "//third_party/webrtc/api/video_codecs:video_codecs_api",
++      "//third_party/webrtc/common_video",
++      "//third_party/webrtc/media:media_constants",
++      "//third_party/webrtc/modules/video_coding:video_codec_interface",
++      "//third_party/webrtc/modules/video_coding:video_coding_utility",
++      "//third_party/webrtc/modules/video_coding/codecs/av1:av1_svc_config",
++      "//third_party/webrtc/modules/video_coding/svc:scalability_mode_util",
++      "//third_party/webrtc/rtc_base:logging",
++      "//third_party/webrtc/test:y4m_frame_generator",
+       "//third_party/abseil-cpp/absl/flags:flag",
+       "//third_party/abseil-cpp/absl/flags:parse",
+       "//third_party/abseil-cpp/absl/flags:usage",
+diff --git a/webrtc.gni b/webrtc.gni
+index 6c4b961be7c87b1c3ed5860c58d249b941fcdd9d..9a84f24a0105650d938a3db46258f20962ed7e9e 100644
+--- a/webrtc.gni
++++ b/webrtc.gni
+@@ -13,7 +13,16 @@ import("//build/config/sanitizers/sanitizers.gni")
+ import("//build/config/sysroot.gni")
+ import("//build_overrides/build.gni")
+ 
+-if (!build_with_chromium && is_component_build) {
++# OWT: OWT keeps SSL settings in its own build_overrides so the SDK can be
++# OWT: built against an external OpenSSL instead of BoringSSL. This import
++# OWT: must precede the first declare_args() below: GN only applies a
++# OWT: declare_args default when the variable is not already set in scope,
++# OWT: which is how ssl.gni overrides rtc_build_ssl / rtc_ssl_root. It also
++# OWT: defines owt_use_openssl, referenced by talk/owt/BUILD.gn.
++import("//build_overrides/ssl/ssl.gni")
++
++# OWT: OWT builds the SDK as a shared library, so it is exempt from this.
++if (!build_with_chromium && !build_with_owt && is_component_build) {
+   print("The Gn argument `is_component_build` is currently " +
+         "ignored for WebRTC builds.")
+   print("Component builds are supported by Chromium and the argument " +
+@@ -436,6 +445,15 @@ if (build_with_chromium) {
+   # visibility restrictions.
+   webrtc_default_visibility += [ webrtc_root + "/../webrtc_overrides/*" ]
+ }
++# OWT: Same bypass for OWT. Every rtc_library/rtc_source_set defaults to
++# OWT: webrtc_default_visibility, which is just "//third_party/webrtc/*", so
++# OWT: without this //talk/owt cannot depend on *any* WebRTC target -- and in
++# OWT: M151 there is no longer a monolithic rtc_base to depend on instead.
++# OWT: Doing it here rather than widening targets one at a time keeps the
++# OWT: divergence from upstream to a single line.
++if (build_with_owt) {
++  webrtc_default_visibility += [ "//talk/owt/*" ]
++}
+ 
+ # ---- Poisons ----
+ #

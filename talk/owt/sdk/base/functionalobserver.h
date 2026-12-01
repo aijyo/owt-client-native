@@ -15,23 +15,24 @@
 
 namespace owt {
 namespace base {
+// M151: RTCStatsMember<T> is gone -- stats attributes are plain
+// std::optional<T> now, so there is no cast_to<> and no is_defined().
 #define OWT_STATS_VALUE_OR_DEFAULT(webrtc_stats, member_name, member_type, \
                                    default_value)                          \
-  webrtc_stats.member_name.is_defined()                                    \
-      ? *(webrtc_stats.member_name                                         \
-              .cast_to<webrtc::RTCStatsMember<member_type>>())             \
-      : default_value
+  (webrtc_stats.member_name.has_value()                                    \
+       ? static_cast<member_type>(*webrtc_stats.member_name)               \
+       : (default_value))
 
 // A webrtc::RTCStatsCollectorCallback implementation
 class FunctionalStandardRTCStatsCollectorCallback
     : public webrtc::RTCStatsCollectorCallback {
  public:
-  static rtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback> Create(
+  static webrtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback> Create(
       std::function<void(std::shared_ptr<owt::base::RTCStatsReport>)>
           on_stats_delivered);
 
   void OnStatsDelivered(
-      const rtc::scoped_refptr<const webrtc::RTCStatsReport>& report) override;
+      const webrtc::scoped_refptr<const webrtc::RTCStatsReport>& report) override;
 
  protected:
   FunctionalStandardRTCStatsCollectorCallback(
@@ -49,7 +50,7 @@ class FunctionalStandardRTCStatsCollectorCallback
 class FunctionalCreateSessionDescriptionObserver
     : public webrtc::CreateSessionDescriptionObserver {
  public:
-  static rtc::scoped_refptr<FunctionalCreateSessionDescriptionObserver> Create(
+  static webrtc::scoped_refptr<FunctionalCreateSessionDescriptionObserver> Create(
       std::function<void(webrtc::SessionDescriptionInterface*)> on_success,
       std::function<void(const std::string&)> on_failure);
   virtual void OnSuccess(webrtc::SessionDescriptionInterface* desc);
@@ -67,7 +68,7 @@ class FunctionalCreateSessionDescriptionObserver
 class FunctionalSetSessionDescriptionObserver
     : public webrtc::SetSessionDescriptionObserver {
  public:
-  static rtc::scoped_refptr<FunctionalSetSessionDescriptionObserver> Create(
+  static webrtc::scoped_refptr<FunctionalSetSessionDescriptionObserver> Create(
       std::function<void()> on_success,
       std::function<void(const std::string&)> on_failure);
   virtual void OnSuccess();
@@ -84,7 +85,7 @@ class FunctionalSetSessionDescriptionObserver
 class FunctionalSetRemoteDescriptionObserver
     : public webrtc::SetRemoteDescriptionObserverInterface {
  public:
-  static rtc::scoped_refptr<FunctionalSetRemoteDescriptionObserver> Create(
+  static webrtc::scoped_refptr<FunctionalSetRemoteDescriptionObserver> Create(
       std::function<void(webrtc::RTCError error)> on_complete);
   virtual void OnSetRemoteDescriptionComplete(webrtc::RTCError error) override;
 
@@ -100,7 +101,7 @@ class FunctionalSetRemoteDescriptionObserver
 // retrieve current statistics data.
 class FunctionalStatsObserver : public webrtc::StatsObserver {
  public:
-  static rtc::scoped_refptr<FunctionalStatsObserver> Create(
+  static webrtc::scoped_refptr<FunctionalStatsObserver> Create(
       std::function<void(std::shared_ptr<ConnectionStats>)> on_complete);
   virtual void OnComplete(const webrtc::StatsReports& reports);
  protected:
@@ -140,7 +141,7 @@ class FunctionalStatsObserver : public webrtc::StatsObserver {
 };
 class FunctionalNativeStatsObserver : public webrtc::StatsObserver {
  public:
-  static rtc::scoped_refptr<FunctionalNativeStatsObserver> Create(
+  static webrtc::scoped_refptr<FunctionalNativeStatsObserver> Create(
       std::function<void(const webrtc::StatsReports& reports)> on_complete);
   virtual void OnComplete(const webrtc::StatsReports& reports) override;
  protected:

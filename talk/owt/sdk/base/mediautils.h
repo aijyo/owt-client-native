@@ -6,7 +6,7 @@
 #define OWT_BASE_MEDIAUTILS_H_
 
 #include <string>
-#include "absl/types/optional.h"
+#include <optional>
 #include "api/video/video_codec_type.h"
 #include "api/video_codecs/sdp_video_format.h"
 #include "talk/owt/sdk/include/cpp/owt/base/commontypes.h"
@@ -175,20 +175,20 @@ class MediaUtils {
   static std::string VideoCodecToString(const VideoCodec& video_codec);
   static AudioCodec GetAudioCodecFromString(const std::string& codec_name);
   static VideoCodec GetVideoCodecFromString(const std::string& codec_name);
-  static absl::optional<unsigned int> GetH264TemporalLayers();
+  static std::optional<unsigned int> GetH264TemporalLayers();
   static bool GetH264TemporalInfo(uint8_t* buffer,
                                   size_t buffer_length,
                                   int& temporal_id,
                                   int& priority_id,
                                   bool& is_idr);
-  static absl::optional<AV1Profile> ParseSdpForAV1Profile(
+  static std::optional<AV1Profile> ParseSdpForAV1Profile(
       const webrtc::SdpVideoFormat::Parameters& params);
-  static absl::optional<H265ProfileId> ParseSdpForH265Profile(
+  static std::optional<H265ProfileId> ParseSdpForH265Profile(
       const webrtc::SdpVideoFormat::Parameters& params);
 #ifdef OWT_USE_FFMPEG
-  static absl::optional<AVCodecID> GetFfmpegCodecId(
+  static std::optional<AVCodecID> GetFfmpegCodecId(
       const owt::base::VideoCodec& video_codec);
-  static absl::optional<AVCodecID> GetFfmpegCodecId(
+  static std::optional<AVCodecID> GetFfmpegCodecId(
       const webrtc::VideoCodecType& video_codec);
 #endif
 };

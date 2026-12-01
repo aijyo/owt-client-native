@@ -10,6 +10,7 @@
 #include "talk/owt/sdk/base/customizedvideodecoderproxy.h"
 #include "talk/owt/sdk/include/cpp/owt/base/videodecoderinterface.h"
 #include "webrtc/api/video_codecs/sdp_video_format.h"
+#include "api/environment/environment.h"
 #include "webrtc/api/video_codecs/video_decoder.h"
 #include "webrtc/api/video_codecs/video_decoder_factory.h"
 
@@ -22,7 +23,8 @@ class CustomizedVideoDecoderFactory : public webrtc::VideoDecoderFactory {
       std::unique_ptr<owt::base::VideoDecoderInterface> external_decoder);
   virtual ~CustomizedVideoDecoderFactory();
   // WebRtcVideoDecoderFactory implementation.
-  std::unique_ptr<webrtc::VideoDecoder> CreateVideoDecoder(
+  std::unique_ptr<webrtc::VideoDecoder> Create(
+      const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override;
   std::vector<SdpVideoFormat> GetSupportedFormats() const override;
  private:

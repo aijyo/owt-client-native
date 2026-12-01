@@ -55,7 +55,7 @@ MsdkVideoDecoder::MsdkVideoDecoder()
       video_param_extracted_(false),
       bit_stream_offset_(0),
       search_start(0),
-      decoder_thread_(new rtc::Thread(rtc::SocketServer::CreateDefault())),
+      decoder_thread_(new webrtc::Thread(webrtc::SocketServer::CreateDefault())),
       decoder_session_(nullptr),
       decoder_(nullptr),
       callback_(nullptr) {
@@ -120,7 +120,7 @@ int32_t MsdkVideoDecoder::InitDecode(const webrtc::VideoCodec* codec_settings,
 
 int32_t MsdkVideoDecoder::InitDecodeOnDecoderThread() {
   RTC_CHECK(decoder_thread_.get() ==
-            rtc::ThreadManager::Instance()->CurrentThread())
+            webrtc::ThreadManager::Instance()->CurrentThread())
       << "MSDK decoder is running on wrong thread!";
 
   // Set video_param_extracted_ flag to false to make sure the delayed
@@ -336,11 +336,11 @@ retry:
 	  xwindow_context->data      = this; 
           xwindow_context->pfnReturnBuffer = reinterpret_cast<void *>(ReturnBuffer);
          
-          rtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-              rtc::make_ref_counted<owt::base::NativeHandleBuffer>(
+          webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
+              webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
                   (void*)xwindow_context, pOutputSurface->Info.CropW,
                   pOutputSurface->Info.CropH);
-          webrtc::VideoFrame decoded_frame(buffer, input_image.Timestamp(), 0,
+          webrtc::VideoFrame decoded_frame(buffer, input_image.RtpTimestamp(), 0,
                                            webrtc::kVideoRotation_0);
           decoded_frame.set_ntp_time_ms(input_image.ntp_time_ms_);
           callback_->Decoded(decoded_frame);

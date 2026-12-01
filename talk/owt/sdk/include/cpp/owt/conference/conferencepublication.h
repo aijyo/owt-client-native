@@ -10,8 +10,8 @@
 #include "owt/base/mediaconstraints.h"
 #include "owt/base/publication.h"
 #include "owt/conference/streamupdateobserver.h"
-namespace rtc {
-  class TaskQueue;
+namespace webrtc {
+class TaskQueueBase;
 }
 namespace webrtc{
   class StatsReport;
@@ -68,7 +68,7 @@ class OWT_EXPORT ConferencePublication : public Publication, public ConferenceSt
     mutable std::mutex observer_mutex_;
     std::vector<std::reference_wrapper<PublicationObserver>> observers_;
     std::weak_ptr<ConferenceClient> conference_client_;   // Weak ref to associated conference client
-    std::shared_ptr<rtc::TaskQueue> event_queue_;
+    std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
 #ifdef OWT_ENABLE_QUIC
     std::shared_ptr<owt::base::QuicStream> writable_stream_;
 #endif

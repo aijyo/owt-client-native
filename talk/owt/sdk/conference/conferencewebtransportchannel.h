@@ -12,7 +12,7 @@
 #include <random>
 #include <string>
 #include "webrtc/rtc_base/logging.h"
-#include "webrtc/rtc_base/task_queue.h"
+#include "api/task_queue/task_queue_base.h"
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunqualified-std-cast-call"
@@ -49,7 +49,7 @@ class ConferenceWebTransportChannel: public owt::quic::WebTransportClientInterfa
       const std::string& webtransport_id,
       const std::string& webtransport_token,
       std::shared_ptr<ConferenceSocketSignalingChannel> signaling_channel,
-      std::shared_ptr<rtc::TaskQueue> event_queue);
+      std::shared_ptr<webrtc::TaskQueueBase> event_queue);
   ~ConferenceWebTransportChannel();
   class AuthStreamObserver
       : public owt::quic::WebTransportStreamInterface::Visitor {
@@ -151,7 +151,7 @@ class ConferenceWebTransportChannel: public owt::quic::WebTransportClientInterfa
   ConferenceWebTransportChannelObserver* observer_;
   bool connected_;
   // Queue for callbacks and events.
-  std::shared_ptr<rtc::TaskQueue> event_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
   std::unique_ptr<owt::quic::WebTransportFactory> quic_transport_factory_;
   std::unique_ptr<owt::quic::WebTransportClientInterface> quic_transport_client_;
   // Each conference client will be associated with one web_transport_channel_

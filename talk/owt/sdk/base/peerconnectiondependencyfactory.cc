@@ -18,7 +18,10 @@
 #include "webrtc/p2p/client/basic_port_allocator.h"
 #include "webrtc/rtc_base/ssl_adapter.h"
 #include "webrtc/rtc_base/thread.h"
-#include "webrtc/system_wrappers/include/field_trial.h"
+// M151: system_wrappers/include/field_trial.h is gone. Field trials are now a
+// FieldTrialsView handed to the factory rather than a process-wide global.
+#include "webrtc/api/field_trials.h"
+#include "webrtc/api/environment/environment_factory.h"
 #include "webrtc/rtc_base/physical_socket_server.h"
 #if defined(WEBRTC_WIN)
 #include <d3d11.h>
@@ -64,7 +67,7 @@
 #endif
 #endif
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 void PeerConnectionThread::Run() {
@@ -74,13 +77,17 @@ PeerConnectionThread::~PeerConnectionThread() {
   RTC_LOG(LS_INFO) << "Quit a PeerConnectionThread.";
   Stop();
 }
-rtc::scoped_refptr<PeerConnectionDependencyFactory>
+webrtc::scoped_refptr<PeerConnectionDependencyFactory>
     PeerConnectionDependencyFactory::dependency_factory_;
 std::once_flag get_pcdf_once;
 PeerConnectionDependencyFactory::PeerConnectionDependencyFactory()
-    : pc_thread_(rtc::Thread::CreateWithSocketServer()),
-      callback_thread_(rtc::Thread::CreateWithSocketServer()),
-      field_trial_("WebRTC-H264HighProfile/Enabled/") {
+    : pc_thread_(webrtc::Thread::CreateWithSocketServer()),
+      callback_thread_(webrtc::Thread::CreateWithSocketServer()) {
+  // M151: field_trial_ starts empty. It used to be seeded with
+  // "WebRTC-H264HighProfile/Enabled/", but upstream deleted that trial -- the
+  // only trace left in M151 is an Objective-C key constant
+  // (sdk/objc/api/peerconnection/RTCFieldTrials.h). Nothing in the C++ stack
+  // reads it, so setting it had no effect.
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   if (GlobalConfiguration::GetVideoHardwareAccelerationEnabled()) {
     render_hardware_acceleration_enabled_ = true;
@@ -93,7 +100,7 @@ PeerConnectionDependencyFactory::PeerConnectionDependencyFactory()
   pc_thread_->Start();
 }
 PeerConnectionDependencyFactory::~PeerConnectionDependencyFactory() {}
-rtc::scoped_refptr<webrtc::PeerConnectionInterface>
+webrtc::scoped_refptr<webrtc::PeerConnectionInterface>
 PeerConnectionDependencyFactory::CreatePeerConnection(
     const webrtc::PeerConnectionInterface::RTCConfiguration& config,
     webrtc::PeerConnectionObserver* observer) {
@@ -104,7 +111,7 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
 PeerConnectionDependencyFactory* PeerConnectionDependencyFactory::Get() {
   std::call_once(get_pcdf_once, []() {
     dependency_factory_ =
-        rtc::make_ref_counted<PeerConnectionDependencyFactory>();
+        webrtc::make_ref_counted<PeerConnectionDependencyFactory>();
     dependency_factory_->CreatePeerConnectionFactory();
   });
   return dependency_factory_.get();
@@ -119,68 +126,74 @@ PeerConnectionDependencyFactory::GetPeerConnectionFactory() {
 void PeerConnectionDependencyFactory::
     CreatePeerConnectionFactoryOnCurrentThread() {
   RTC_LOG(LS_INFO) << "CreatePeerConnectionOnCurrentThread";
-  if (GlobalConfiguration::GetLowLatencyStreamingEnabled()) {
-    field_trial_ += "OWT-LowLatencyMode/Enabled/";
-  }
-
-  if (GlobalConfiguration::GetAECEnabled() &&
-      GlobalConfiguration::GetAEC3Enabled()) {
-    field_trial_ += "OWT-EchoCanceller3/Enabled/";
-  }
-  bool pre_decode_dump = GlobalConfiguration::GetPreDecodeDumpEnabled();
-  if (pre_decode_dump) {
+  // M151 field trials.
+  //
+  // The global webrtc::field_trial:: API (InitFieldTrialsFromString) is gone.
+  // Trials are now scoped to an Environment and handed to the factory, so this
+  // string is passed to CreatePeerConnectionFactory below instead of being
+  // installed globally.
+  //
+  // Only trials that something actually reads are still set here. Of the eleven
+  // OWT used to set, nine were verified to have no reader at all in M151:
+  //
+  //   OWT-LowLatencyMode    read only by the owt-deps-webrtc fork (call/,
+  //                         media/engine/); that work was not carried forward
+  //   OWT-LinkMTU           same, fork only
+  //   OWT-Bwe-RateLimits    same, fork only (GPRA)
+  //   OWT-DelayBweWeight    no reader even in the fork (GPRA)
+  //   OWT-EchoCanceller3    no reader even in the fork; AEC3 is the upstream
+  //                         default now
+  //   OWT-FlexFEC           no reader anywhere
+  //   WebRTC-H264HighProfile  upstream deleted the C++ trial; only an
+  //                         Objective-C key constant survives
+  //   OWT-H264TemporalLayers  read by OWT itself (MediaUtils), now sourced
+  //                         straight from GlobalConfiguration
+  //   OWT-RangeExtension    read by OWT itself (ExternalVideoDecoderFactory),
+  //                         now sourced straight from GlobalConfiguration
+  //
+  // If the GPRA / low-latency work is ever re-integrated, the corresponding
+  // trial strings come back here together with their readers.
+  if (GlobalConfiguration::GetPreDecodeDumpEnabled()) {
     field_trial_ += "WebRTC-DecoderDataDumpDirectory/./";
   }
-
-  bool post_encode_dump = GlobalConfiguration::GetPostEncodeDumpEnabled();
-  if (post_encode_dump) {
+  if (GlobalConfiguration::GetPostEncodeDumpEnabled()) {
     field_trial_ += "WebRTC-EncoderDataDumpDirectory/./";
   }
-
-  // Set H.264 temporal layers. Ideally it should be set via RtpSenderParam
-  int h264_temporal_layers = GlobalConfiguration::GetH264TemporalLayers();
-  field_trial_ += "OWT-H264TemporalLayers/" +
-                  std::to_string(h264_temporal_layers) + std::string("/");
-  int link_mtu = GlobalConfiguration::GetLinkMTU();
-  if (link_mtu > 0) {
-    field_trial_ +=
-        "OWT-LinkMTU/" + std::to_string(link_mtu) + std::string("/");
+  // M151: build the Environment once, carrying the field trials, so the
+  // components that now require one (BasicPortAllocator, the Windows core
+  // audio ADM) all observe the same configuration.
+  {
+    webrtc::EnvironmentFactory env_factory;
+    if (!field_trial_.empty()) {
+      if (auto trials = webrtc::FieldTrials::Create(field_trial_)) {
+        env_factory.Set(std::move(trials));
+      } else {
+        RTC_LOG(LS_ERROR) << "Ignoring malformed field trial string: "
+                          << field_trial_;
+      }
+    }
+    env_ = env_factory.Create();
   }
-  if (GlobalConfiguration::GetFlexFecEnabled()) {
-    field_trial_ += "OWT-FlexFEC/Enabled/";
-  }
-  if (GlobalConfiguration::GetRangeExtensionEnabled()) {
-    field_trial_ += "OWT-RangeExtension/Enabled/";
-  }
-  int delay_bwe_weight = GlobalConfiguration::GetDelayBasedBweWeight();
-  field_trial_ +=
-      "OWT-DelayBweWeight/" + std::to_string(delay_bwe_weight) + "/";
-  int start_bitrate, min_bitrate, max_bitrate;
-  GlobalConfiguration::GetBweRateLimits(start_bitrate, min_bitrate,
-                                        max_bitrate);
-  if (start_bitrate > 0 || min_bitrate > 0 || max_bitrate > 0)
-  field_trial_ += "OWT-Bwe-RateLimits/start:" + std::to_string(start_bitrate) + ",min:" +
-                  std::to_string(min_bitrate) + ",max:" +
-                  std::to_string(max_bitrate) + "/";
-  webrtc::field_trial::InitFieldTrialsFromString(field_trial_.c_str());
-  if (!rtc::InitializeSSL()) {
+  if (!webrtc::InitializeSSL()) {
     RTC_LOG(LS_ERROR) << "Failed to initialize SSL.";
     RTC_DCHECK_NOTREACHED();
     return;
   }
-  worker_thread = rtc::Thread::CreateWithSocketServer();
+  worker_thread = webrtc::Thread::CreateWithSocketServer();
   worker_thread->SetName("worker_thread", nullptr);
-  signaling_thread = rtc::Thread::CreateWithSocketServer();
+  signaling_thread = webrtc::Thread::CreateWithSocketServer();
   signaling_thread->SetName("signaling_thread", nullptr);
-  network_thread = rtc::Thread::CreateWithSocketServer();
+  network_thread = webrtc::Thread::CreateWithSocketServer();
   network_thread->SetName("network_thread", nullptr);
   RTC_CHECK(worker_thread->Start() && signaling_thread->Start() &&
             network_thread->Start())
       << "Failed to start threads";
-  packet_socket_factory_ = std::make_shared<rtc::BasicPacketSocketFactory>(
+  packet_socket_factory_ = std::make_shared<webrtc::BasicPacketSocketFactory>(
       network_thread->socketserver());
-  network_manager_ = std::make_shared<rtc::BasicNetworkManager>(
-      network_thread->socketserver());
+  // M151: BasicNetworkManager takes the Environment first, like
+  // BasicPortAllocator.
+  network_manager_ = std::make_shared<webrtc::BasicNetworkManager>(
+      *env_, network_thread->socketserver());
   std::unique_ptr<webrtc::VideoEncoderFactory> encoder_factory;
   std::unique_ptr<webrtc::VideoDecoderFactory> decoder_factory;
 #if defined(WEBRTC_IOS)
@@ -237,7 +250,7 @@ void PeerConnectionDependencyFactory::
   // Raw audio frame
   // if adm is nullptr, voe_base will initilize it with the default internal
   // adm.
-  rtc::scoped_refptr<AudioDeviceModule> adm;
+  webrtc::scoped_refptr<AudioDeviceModule> adm;
   if (GlobalConfiguration::GetCustomizedAudioInputEnabled()) {
     // Create ADM on worker thred as RegisterAudioCallback is invoked there.
     adm = worker_thread->BlockingCall(
@@ -251,26 +264,39 @@ void PeerConnectionDependencyFactory::
         webrtc::ScopedCOMInitializer::kMTA);
     if (com_initializer_->Succeeded()) {
       adm = worker_thread->BlockingCall([this] {
-        return CreateWindowsCoreAudioAudioDeviceModule(
-            task_queue_factory_.get(), true);
+        // M151: takes the Environment instead of a TaskQueueFactory*.
+        return CreateWindowsCoreAudioAudioDeviceModule(*env_, true);
       });
     }
 #endif
+  }
+  // M151: field trials are injected here rather than installed globally.
+  // FieldTrials::Create returns null if the string is malformed; a null
+  // FieldTrialsView is valid and simply means "no trials".
+  std::unique_ptr<webrtc::FieldTrialsView> field_trials;
+  if (!field_trial_.empty()) {
+    field_trials = webrtc::FieldTrials::Create(field_trial_);
+    if (field_trials == nullptr) {
+      RTC_LOG(LS_ERROR) << "Ignoring malformed field trial string: "
+                        << field_trial_;
+    }
   }
 #if defined(WEBRTC_IOS)
   pc_factory_ = webrtc::CreatePeerConnectionFactory(
       network_thread.get(), worker_thread.get(), signaling_thread.get(), adm,
       webrtc::CreateBuiltinAudioEncoderFactory(),
       webrtc::CreateBuiltinAudioDecoderFactory(), std::move(encoder_factory),
-      std::move(decoder_factory), nullptr,
-      nullptr);  // Decoder factory
+      std::move(decoder_factory), /*audio_mixer=*/nullptr,
+      /*audio_processing=*/nullptr, /*audio_frame_processor=*/nullptr,
+      std::move(field_trials));
 #elif defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   pc_factory_ = webrtc::CreatePeerConnectionFactory(
       network_thread.get(), worker_thread.get(), signaling_thread.get(), adm,
       webrtc::CreateBuiltinAudioEncoderFactory(),
       webrtc::CreateBuiltinAudioDecoderFactory(),
-      std::move(encoder_factory),   // Encoder factory
-      std::move(decoder_factory), nullptr, nullptr);  // Decoder factory
+      std::move(encoder_factory), std::move(decoder_factory),
+      /*audio_mixer=*/nullptr, /*audio_processing=*/nullptr,
+      /*audio_frame_processor=*/nullptr, std::move(field_trials));
 #else
 #error "Unsupported platform."
 #endif
@@ -282,17 +308,27 @@ scoped_refptr<webrtc::PeerConnectionInterface>
 PeerConnectionDependencyFactory::CreatePeerConnectionOnCurrentThread(
     const webrtc::PeerConnectionInterface::RTCConfiguration& config,
     webrtc::PeerConnectionObserver* observer) {
-  std::unique_ptr<cricket::PortAllocator> port_allocator;
-  port_allocator.reset(new cricket::BasicPortAllocator(
-      network_manager_.get(), packet_socket_factory_.get()));
+  std::unique_ptr<webrtc::PortAllocator> port_allocator;
+  // M151: BasicPortAllocator takes the Environment first.
+  port_allocator.reset(new webrtc::BasicPortAllocator(
+      *env_, network_manager_.get(), packet_socket_factory_.get()));
   int min_port = 0;
   int max_port = 0;
   GlobalConfiguration::GetIcePortAllocationRanges(min_port, max_port);
   if (min_port > 0 && max_port > 0 && max_port >= min_port) {
     port_allocator->SetPortRange(min_port, max_port);
   }
-  return pc_factory_->CreatePeerConnection(config, std::move(port_allocator),
-                                           nullptr, observer);
+  // M151: the port-allocator overload is gone; everything goes through
+  // PeerConnectionDependencies, and creation returns an RTCErrorOr.
+  webrtc::PeerConnectionDependencies deps(observer);
+  deps.allocator = std::move(port_allocator);
+  auto result = pc_factory_->CreatePeerConnectionOrError(config, std::move(deps));
+  if (!result.ok()) {
+    RTC_LOG(LS_ERROR) << "CreatePeerConnection failed: "
+                      << result.error().message();
+    return nullptr;
+  }
+  return result.MoveValue();
 }
 void PeerConnectionDependencyFactory::CreatePeerConnectionFactory() {
   RTC_CHECK(!pc_factory_.get());
@@ -317,7 +353,9 @@ PeerConnectionDependencyFactory::CreateLocalVideoTrack(
     const std::string& id,
     webrtc::VideoTrackSourceInterface* video_source) {
   return pc_thread_->BlockingCall([this, &id, &video_source] {
-    return pc_factory_->CreateVideoTrack(id, video_source);
+    // M151: CreateVideoTrack(source, label) -- arguments are the other way round.
+    return pc_factory_->CreateVideoTrack(
+        webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface>(video_source), id);
   });
 }
 
@@ -328,17 +366,17 @@ PeerConnectionDependencyFactory::CreateLocalAudioTrack(const std::string& id) {
   agc_enabled = GlobalConfiguration::GetAGCEnabled();
   ns_enabled = GlobalConfiguration::GetNSEnabled();
   if (!aec_enabled || !agc_enabled || !ns_enabled) {
-    cricket::AudioOptions options;
+    webrtc::AudioOptions options;
     options.echo_cancellation =
-        absl::optional<bool>(aec_enabled ? true : false);
+        std::optional<bool>(aec_enabled ? true : false);
     options.auto_gain_control =
-        absl::optional<bool>(agc_enabled ? true : false);
-    options.noise_suppression = absl::optional<bool>(ns_enabled ? true : false);
+        std::optional<bool>(agc_enabled ? true : false);
+    options.noise_suppression = std::optional<bool>(ns_enabled ? true : false);
 #ifdef OWT_LOW_LATENCY
-    options.highpass_filter = absl::optional<bool>(false);
-    options.typing_detection = absl::optional<bool>(false);
-    options.experimental_agc = absl::optional<bool>(false);
-    options.experimental_ns = absl::optional<bool>(false);
+    options.highpass_filter = std::optional<bool>(false);
+    options.typing_detection = std::optional<bool>(false);
+    options.experimental_agc = std::optional<bool>(false);
+    options.experimental_ns = std::optional<bool>(false);
 #endif
     scoped_refptr<webrtc::AudioSourceInterface> audio_source =
         CreateAudioSource(options);
@@ -360,19 +398,19 @@ PeerConnectionDependencyFactory::CreateLocalAudioTrack(
   });
 }
 
-rtc::scoped_refptr<AudioSourceInterface>
+webrtc::scoped_refptr<AudioSourceInterface>
 PeerConnectionDependencyFactory::CreateAudioSource(
-    const cricket::AudioOptions& options) {
+    const webrtc::AudioOptions& options) {
   return pc_thread_->BlockingCall(
       [this, &options] { return pc_factory_->CreateAudioSource(options); });
 }
 
-rtc::scoped_refptr<PeerConnectionFactoryInterface>
+webrtc::scoped_refptr<PeerConnectionFactoryInterface>
 PeerConnectionDependencyFactory::PeerConnectionFactory() const {
   return pc_factory_;
 }
 
-rtc::Thread* PeerConnectionDependencyFactory::SignalingThreadForTesting() {
+webrtc::Thread* PeerConnectionDependencyFactory::SignalingThreadForTesting() {
   return signaling_thread.get();
 }
 

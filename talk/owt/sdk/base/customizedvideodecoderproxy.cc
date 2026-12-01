@@ -4,6 +4,7 @@
 #include "talk/owt/sdk/base/customizedvideodecoderproxy.h"
 #include "talk/owt/sdk/include/cpp/owt/base/commontypes.h"
 #include "talk/owt/sdk/include/cpp/owt/base/videodecoderinterface.h"
+#include "modules/video_coding/include/video_error_codes.h"
 namespace owt {
 namespace base {
 
@@ -55,7 +56,7 @@ int32_t CustomizedVideoDecoderProxy::Decode(const EncodedImage& input_image,
   // Obtain the |video_frame| containing the decoded image.
   // decoded_image_callback_->Decoded(video_frame);
   if (external_decoder_) {
-    std::unique_ptr<VideoEncodedFrame> frame(new VideoEncodedFrame{input_image.data(), input_image.size(), input_image.Timestamp(), input_image._frameType == webrtc::VideoFrameType::kVideoFrameKey});
+    std::unique_ptr<VideoEncodedFrame> frame(new VideoEncodedFrame{input_image.data(), input_image.size(), input_image.RtpTimestamp(), input_image._frameType == webrtc::VideoFrameType::kVideoFrameKey});
     if (external_decoder_->OnEncodedFrame(std::move(frame))) {
       return WEBRTC_VIDEO_CODEC_OK;
     }

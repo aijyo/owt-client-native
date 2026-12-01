@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include "talk/owt/sdk/base/sdputils.h"
 #include "webrtc/rtc_base/logging.h"
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 static const std::unordered_map<AudioCodec, const std::string, EnumClassHash>

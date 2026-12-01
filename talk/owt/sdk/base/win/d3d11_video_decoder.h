@@ -8,11 +8,12 @@
 #include <map>
 #include <memory>
 #include "modules/video_coding/codecs/h264/include/h264.h"
+// SdpVideoFormat used to arrive transitively; M151 requires it explicitly.
+#include "api/video_codecs/sdp_video_format.h"
 #include <unordered_map>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/error.h>
 }  // extern "C"
@@ -38,8 +39,14 @@ namespace base {
 
 class D3D11VideoDecoder : public webrtc::VideoDecoder {
  public:
+  // M151 removed cricket::VideoCodec (namespace cricket is gone, and the type
+  // collapsed into webrtc::Codec). The parameter was never read -- Create()
+  // ignores it entirely -- and its only caller built a cricket::VideoCodec from
+  // an SdpVideoFormat purely to satisfy this signature. So take the
+  // SdpVideoFormat the caller already has instead of reintroducing a conversion
+  // to a type nobody looks at.
   static std::unique_ptr<D3D11VideoDecoder> Create(
-      cricket::VideoCodec format);
+      const webrtc::SdpVideoFormat& format);
   D3D11VideoDecoder(ID3D11Device* external_device);
   ~D3D11VideoDecoder() override;
 

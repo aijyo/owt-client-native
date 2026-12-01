@@ -4,7 +4,8 @@
 #ifndef WOOGEEN_BASE_PEERCONNECTIONCHANNEL_H_
 #define WOOGEEN_BASE_PEERCONNECTIONCHANNEL_H_
 #include <vector>
-#include "webrtc/rtc_base/third_party/sigslot/sigslot.h"
+// M151: sigslot was removed from WebRTC. The only use in talk/ was
+// inheriting sigslot::has_slots<> without connecting any signals.
 #include "webrtc/sdk/media_constraints.h"
 #include "talk/owt/sdk/base/peerconnectiondependencyfactory.h"
 #include "talk/owt/sdk/base/functionalobserver.h"
@@ -24,8 +25,7 @@ struct PeerConnectionChannelConfiguration
   bool encoded_video_frame_;
 };
 class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
-                              public webrtc::DataChannelObserver,
-                              public sigslot::has_slots<> {
+                              public webrtc::DataChannelObserver {
  public:
   PeerConnectionChannel(PeerConnectionChannelConfiguration configuration);
  protected:
@@ -42,28 +42,28 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
   virtual void CreateOffer() = 0;
   virtual void CreateAnswer() = 0;
   virtual void AddTransceiver(
-      rtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
+      webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
       const webrtc::RtpTransceiverInit& init);
-  virtual void AddTransceiver(cricket::MediaType media_type,
+  virtual void AddTransceiver(webrtc::MediaType media_type,
                               const webrtc::RtpTransceiverInit& init);
   // PeerConnectionObserver
   virtual void OnStateChange(webrtc::StatsReport::StatsType state_changed) {}
   virtual void OnSignalingChange(
       webrtc::PeerConnectionInterface::SignalingState new_state) override;
   virtual void OnAddStream(
-      rtc::scoped_refptr<MediaStreamInterface> stream) override;
+      webrtc::scoped_refptr<MediaStreamInterface> stream) override;
   virtual void OnRemoveStream(
-      rtc::scoped_refptr<MediaStreamInterface> stream) override;
+      webrtc::scoped_refptr<MediaStreamInterface> stream) override;
   virtual void OnDataChannel(
-      rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) override;
+      webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) override;
   virtual void OnRenegotiationNeeded() override;
   virtual void OnIceConnectionChange(
       webrtc::PeerConnectionInterface::IceConnectionState new_state) override;
   virtual void OnIceGatheringChange(
       webrtc::PeerConnectionInterface::IceGatheringState new_state) override;
   virtual void OnIceCandidate(const webrtc::IceCandidateInterface* candidate) override;
-  virtual void OnIceCandidatesRemoved(
-      const std::vector<cricket::Candidate>& candidates) override;
+  // M151: PeerConnectionObserver::OnIceCandidatesRemoved was removed
+  // upstream; there is no longer a virtual to override.
   // DataChannelObserver proxy
   // Data channel events will be bridged to these methods to avoid name
   // conflict.
@@ -86,7 +86,7 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
   // Use a map if we need more than one data channels for a PeerConnection in
   // the future.
   webrtc::MediaConstraints media_constraints_;
-  rtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection_;
+  webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection_;
   // Direction of audio and video transceivers. In conference mode, there are at
   // most 1 audio transceiver and 1 video transceiver.
   webrtc::RtpTransceiverDirection audio_transceiver_direction_;
@@ -99,7 +99,7 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
   }
   // |factory_| is got from PeerConnectionDependencyFactory::Get() which is
   // shared among all PeerConnectionChannels.
-  rtc::scoped_refptr<PeerConnectionDependencyFactory> factory_;
+  webrtc::scoped_refptr<PeerConnectionDependencyFactory> factory_;
 };
 }
 }

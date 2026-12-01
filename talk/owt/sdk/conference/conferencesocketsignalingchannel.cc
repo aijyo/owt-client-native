@@ -12,12 +12,12 @@
 #include "talk/owt/sdk/base/stringutils.h"
 #include "talk/owt/sdk/base/sysinfo.h"
 #include "talk/owt/sdk/conference/conferencesocketsignalingchannel.h"
-#include "webrtc/rtc_base/third_party/base64/base64.h"
+#include "rtc_base/base64.h"
 #include "webrtc/rtc_base/checks.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/rtc_base/strings/json.h"
 #include "webrtc/rtc_base/time_utils.h"
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace conference {
 #define SIGNALING_PROTOCOL_VERSION "1.2"
@@ -104,8 +104,7 @@ void ConferenceSocketSignalingChannel::Connect(
     return;
   }
   std::string token_decoded("");
-  if (!rtc::Base64::Decode(token, rtc::Base64::DO_STRICT, &token_decoded,
-                           nullptr)) {
+  if (!StringUtils::Base64Decode(token, &token_decoded)) {
     if (on_failure) {
       std::unique_ptr<Exception> e(new Exception(
           ExceptionType::kConferenceInvalidToken, "Invalid token."));
@@ -129,7 +128,7 @@ void ConferenceSocketSignalingChannel::Connect(
   }
   std::string scheme("http://");
   std::string host;
-  rtc::GetStringFromJsonObject(json_token, "host", &host);
+  webrtc::GetStringFromJsonObject(json_token, "host", &host);
   std::weak_ptr<ConferenceSocketSignalingChannel> weak_this =
       shared_from_this();
   socket_client_->socket();
@@ -682,17 +681,17 @@ void ConferenceSocketSignalingChannel::OnReconnectionTicket(
   RTC_LOG(LS_VERBOSE) << "On reconnection ticket: " << ticket;
   reconnection_ticket_ = ticket;
   uint64_t now(0);
-// rtc::TimeMillis() seems not work well on iOS. It returns half of the actual
+// webrtc::TimeMillis() seems not work well on iOS. It returns half of the actual
 // value on iPhone 6.
 #if defined(WEBRTC_IOS)
   now = CFAbsoluteTimeGetCurrent();
   now += kMachLinuxTimeDelta;
   now *= 1000;
 #else
-  now = rtc::TimeMillis();
+  now = webrtc::TimeMillis();
 #endif
   std::string ticket_decoded(
-      rtc::Base64::Decode(reconnection_ticket_, rtc::Base64::DO_STRICT));
+      webrtc::Base64Decode(reconnection_ticket_, webrtc::Base64DecodeOptions::kStrict).value_or(std::string()));
   Json::Value ticket_json;
   Json::Reader ticket_reader;
   if (!ticket_reader.parse(ticket_decoded, ticket_json)) {
@@ -702,7 +701,7 @@ void ConferenceSocketSignalingChannel::OnReconnectionTicket(
   }
   Json::Value expiration_json;
   std::string expiration_str;
-  if (rtc::GetValueFromJsonObject(ticket_json, "notAfter", &expiration_json)) {
+  if (webrtc::GetValueFromJsonObject(ticket_json, "notAfter", &expiration_json)) {
     expiration_str = expiration_json.asString();
     auto expiration_time = std::stoll(expiration_str);
     int delay(expiration_time - now);

@@ -25,7 +25,7 @@ class ConferencePeerConnectionChannel
   explicit ConferencePeerConnectionChannel(
       PeerConnectionChannelConfiguration& configuration,
       std::shared_ptr<ConferenceSocketSignalingChannel> signaling_channel,
-      std::shared_ptr<rtc::TaskQueue> event_queue);
+      std::shared_ptr<webrtc::TaskQueueBase> event_queue);
   ~ConferencePeerConnectionChannel();
   // Add a ConferencePeerConnectionChannel observer so it will be notified when
   // this object have some events.
@@ -119,19 +119,18 @@ class ConferencePeerConnectionChannel
   virtual void OnSignalingChange(
       webrtc::PeerConnectionInterface::SignalingState new_state) override;
   virtual void OnAddStream(
-      rtc::scoped_refptr<MediaStreamInterface> stream) override;
+      webrtc::scoped_refptr<MediaStreamInterface> stream) override;
   virtual void OnRemoveStream(
-      rtc::scoped_refptr<MediaStreamInterface> stream) override;
+      webrtc::scoped_refptr<MediaStreamInterface> stream) override;
   virtual void OnDataChannel(
-      rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) override;
+      webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) override;
   virtual void OnRenegotiationNeeded() override;
   virtual void OnIceConnectionChange(
       webrtc::PeerConnectionInterface::IceConnectionState new_state) override;
   virtual void OnIceGatheringChange(
       webrtc::PeerConnectionInterface::IceGatheringState new_state) override;
   virtual void OnIceCandidate(const webrtc::IceCandidateInterface* candidate) override;
-  virtual void OnIceCandidatesRemoved(
-      const std::vector<cricket::Candidate>& candidates) override;
+  // M151: PeerConnectionObserver::OnIceCandidatesRemoved was removed.
   // CreateSessionDescriptionObserver
   virtual void OnCreateSessionDescriptionSuccess(
       webrtc::SessionDescriptionInterface* desc) override;
@@ -199,7 +198,7 @@ class ConferencePeerConnectionChannel
   bool sub_stream_added_;
   bool sub_server_ready_;
   // Queue for callbacks and events.
-  std::shared_ptr<rtc::TaskQueue> event_queue_;
+  std::shared_ptr<webrtc::TaskQueueBase> event_queue_;
   std::mutex release_mutex_;
 };
 }

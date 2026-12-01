@@ -2,14 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
-#include "webrtc/rtc_base/third_party/base64/base64.h"
+#include "rtc_base/base64.h"
 #include "webrtc/rtc_base/logging.h"
-#include "webrtc/rtc_base/task_queue.h"
+// M151: rtc_base/task_queue.h and the rtc::TaskQueue wrapper are gone.
+#include "api/task_queue/task_queue_base.h"
+#include "api/task_queue/task_queue_factory.h"
 #include "talk/owt/sdk/base/stringutils.h"
 #include "talk/owt/sdk/include/cpp/owt/base/exception.h"
 #include "talk/owt/sdk/include/cpp/owt/conference/conferenceclient.h"
 #include "talk/owt/sdk/include/cpp/owt/conference/conferencepublication.h"
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace conference {
 ConferencePublication::ConferencePublication(std::shared_ptr<ConferenceClient> client, const std::string& pub_id,

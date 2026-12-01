@@ -14,21 +14,21 @@
 #include "webrtc/rtc_base/thread.h"
 #include "webrtc/system_wrappers/include/clock.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 ///////////////////////////////////////////////////////////////////////
 // Definition of private class CustomizedFramesThread that periodically
 // generates frames.
-// TODO: should use rtc::PlatformThread instead as we need to increase
+// TODO: should use webrtc::PlatformThread instead as we need to increase
 // the priority of the capture thread.
 ///////////////////////////////////////////////////////////////////////
 class CustomizedFramesCapturer::CustomizedFramesThread
-    : public rtc::Thread {
+    : public webrtc::Thread {
  public:
   explicit CustomizedFramesThread(CustomizedFramesCapturer* capturer, int fps)
-      : rtc::Thread(
-            std::unique_ptr<SocketServer>(new rtc::PhysicalSocketServer)),
+      : webrtc::Thread(
+            std::unique_ptr<SocketServer>(new webrtc::PhysicalSocketServer)),
         capturer_(capturer) {
     RTC_CHECK_GT(fps, 0);
     finished_ = false;
@@ -46,8 +46,8 @@ class CustomizedFramesCapturer::CustomizedFramesThread
     // Before returning, cleanup any thread-sensitive resources.
     if (capturer_) {
       capturer_->ReadFrame();
-      rtc::Thread::Current()->PostTask([this] { TryReadFrame(); });
-      rtc::Thread::Current()->ProcessMessages(kForever);
+      webrtc::Thread::Current()->PostTask([this] { TryReadFrame(); });
+      webrtc::Thread::Current()->ProcessMessages(kForever);
       capturer_->CleanupGenerator();
     }
     webrtc::MutexLock lock(&crit_);
@@ -63,11 +63,11 @@ class CustomizedFramesCapturer::CustomizedFramesThread
   void TryReadFrame() {
     if (capturer_) {
       capturer_->ReadFrame();
-      rtc::Thread::Current()->PostDelayedTask(
+      webrtc::Thread::Current()->PostDelayedTask(
           [this] { TryReadFrame(); },
           webrtc::TimeDelta::Millis(waiting_time_ms_));
     } else {
-      rtc::Thread::Current()->Quit();
+      webrtc::Thread::Current()->Quit();
     }
   }
 
@@ -131,7 +131,7 @@ CustomizedFramesCapturer::~CustomizedFramesCapturer() {
 }
 
 void CustomizedFramesCapturer::RegisterCaptureDataCallback(
-    rtc::VideoSinkInterface<webrtc::VideoFrame>* dataCallback){
+    webrtc::VideoSinkInterface<webrtc::VideoFrame>* dataCallback){
   webrtc::MutexLock lock(&lock_);
   data_callback_ = dataCallback;
 }
@@ -261,9 +261,9 @@ void CustomizedFramesCapturer::OnStreamProviderFrame(
   encoder_context->buffer_ = frame_buffer;
   encoder_context->buffer_length_ = buffer.size();
 
-  rtc::scoped_refptr<owt::base::EncodedFrameBuffer2> rtc_buffer =
-      rtc::make_ref_counted<owt::base::EncodedFrameBuffer2>(encoder_context);
-  webrtc::VideoFrame pending_frame(rtc_buffer, 0, rtc::TimeMillis(),
+  webrtc::scoped_refptr<owt::base::EncodedFrameBuffer2> rtc_buffer =
+      webrtc::make_ref_counted<owt::base::EncodedFrameBuffer2>(encoder_context);
+  webrtc::VideoFrame pending_frame(rtc_buffer, 0, webrtc::TimeMillis(),
                                    webrtc::kVideoRotation_0);
   data_callback_->OnFrame(pending_frame);
 }
@@ -314,7 +314,7 @@ void CustomizedFramesCapturer::ReadFrame() {
         webrtc::VideoFrame::Builder()
             .set_video_frame_buffer(frame_buffer_)
             .set_timestamp_rtp(0)
-            .set_timestamp_ms(rtc::TimeMillis())
+            .set_timestamp_ms(webrtc::TimeMillis())
             .set_rotation(webrtc::kVideoRotation_0)
             .build();
 

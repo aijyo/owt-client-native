@@ -14,7 +14,7 @@ namespace base {
 
 #if defined(WEBRTC_LINUX)
 class WebrtcVideoRendererVaImpl
-    : public rtc::VideoSinkInterface<webrtc::VideoFrame> {
+    : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
   WebrtcVideoRendererVaImpl(VideoRendererVaInterface& renderer)
       : renderer_(renderer) {}

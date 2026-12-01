@@ -1,148 +1,55 @@
-# Copyright 2015 The Chromium Authors. All rights reserved.
+# Copyright (c) 2015 The WebRTC project authors. All Rights Reserved.
 #
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are
-# met:
+# Use of this source code is governed by a BSD-style license
+# that can be found in the LICENSE file in the root of the source
+# tree. An additional intellectual property rights grant can be found
+# in the file PATENTS.  All contributing project authors may
+# be found in the AUTHORS file in the root of the source tree.
 #
-#    * Redistributions of source code must retain the above copyright
-# notice, this list of conditions and the following disclaimer.
-#    * Redistributions in binary form must reproduce the above
-# copyright notice, this list of conditions and the following disclaimer
-# in the documentation and/or other materials provided with the
-# distribution.
-#    * Neither the name of Google Inc. nor the names of its
-# contributors may be used to endorse or promote products derived from
-# this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
 # Copyright (C) <2018> Intel Corporation
-#
 # SPDX-License-Identifier: Apache-2.0
 
-# This file is borrowed from Chromium with modifications.
-
-# This file is used by the GN meta build system to find the root of the source
-# tree and to set startup options. For documentation on the values set in this
-# file, run "gn help dotfile" at the command line.
+# Rebased on WebRTC M151's .gn (third_party/webrtc/.gn). The previous version of
+# this file dated from M108 and used names Chromium has since renamed
+# (exec_script_whitelist -> exec_script_allowlist, check_targets ->
+# no_check_targets) while missing a dozen default_args that M151's build files
+# now require. When rolling WebRTC, re-diff against third_party/webrtc/.gn.
 
 import("//build/dotfile_settings.gni")
 
 # The location of the build configuration file.
 buildconfig = "//build/config/BUILDCONFIG.gn"
 
+# The python interpreter to use by default. On Windows, this will look
+# for python3.exe and python3.bat.
+script_executable = "python3"
+
 # The secondary source root is a parallel directory tree where
 # GN build files are placed when they can not be placed directly
 # in the source tree, e.g. for third party source trees.
 secondary_source = "//build/secondary/"
 
-# These arguments override the default values for items in a declare_args
-# block. "gn args" in turn can override these.
-#
-# In general the value for a build arg in the declare_args block should be the
-# default. In some cases, a DEPS-ed in project will want different defaults for
-# being built as part of Chrome vs. being built standalone. In this case, the
-# Chrome defaults should go here. There should be no overrides here for
-# values declared in the main Chrome repository.
-#
-# Important note for defining defaults: This file is executed before the
-# BUILDCONFIG.gn file. That file sets up the global variables like "is_ios".
-# This means that the default_args can not depend on the platform,
-# architecture, or other build parameters. If you really need that, the other
-# repo should define a flag that toggles on a behavior that implements the
-# additional logic required by Chrome to set the variables.
-default_args = {}
-
-# These are the targets to check headers for by default. The files in targets
-# matching these patterns (see "gn help label_pattern" for format) will have
+# These are the targets to skip header checking by default. The files in targets
+# matching these patterns (see "gn help label_pattern" for format) will not have
 # their includes checked for proper dependencies when you run either
 # "gn check" or "gn gen --check".
-check_targets = []
+no_check_targets = [
+  "//third_party/icu/*",
 
-# These are the list of GN files that run exec_script. This whitelist exists
+  # TODO: crbug/326607005 - GTEST_HAS_ABSL is broken
+  "//third_party/googletest:gmock",
+  "//third_party/googletest:gtest",
+]
+
+# These are the list of GN files that run exec_script. This allowlist exists
 # to force additional review for new uses of exec_script, which is strongly
-# discouraged.
-#
-# GYPI_TO_GN
-#
-# Some of these entries are for legacy gypi_to_gn calls. We should not be
-# adding new calls to this script in the build (see //build/gypi_to_gn.py for
-# detailed advice). The only time you should be editing this list for
-# gypi_to_gn purposes is when moving an existing call to a different place.
-#
-# PLEASE READ
-#
-# You should almost never need to add new exec_script calls. exec_script is
-# slow, especially on Windows, and can cause confusing effects. Although
-# individually each call isn't slow or necessarily very confusing, at the scale
-# of our repo things get out of hand quickly. By strongly pushing back on all
-# additions, we keep the build fast and clean. If you think you need to add a
-# new call, please consider:
-#
-# - Do not use a script to check for the existance of a file or directory to
-#   enable a different mode. Instead, use GN build args to enable or disable
-#   functionality and set options. An example is checking for a file in the
-#   src-internal repo to see if the corresponding src-internal feature should
-#   be enabled. There are several things that can go wrong with this:
-#
-#    - It's mysterious what causes some things to happen. Although in many cases
-#      such behavior can be conveniently automatic, GN optimizes for explicit
-#      and obvious behavior so people can more easily diagnose problems.
-#
-#    - The user can't enable a mode for one build and not another. With GN build
-#      args, the user can choose the exact configuration of multiple builds
-#      using one checkout. But implicitly basing flags on the state of the
-#      checkout, this functionality is broken.
-#
-#    - It's easy to get stale files. If for example the user edits the gclient
-#      to stop checking out src-internal (or any other optional thing), it's
-#      easy to end up with stale files still mysteriously triggering build
-#      conditions that are no longer appropriate (yes, this happens in real
-#      life).
-#
-# - Do not use a script to iterate files in a directory (glob):
-#
-#    - This has the same "stale file" problem as the above discussion. Various
-#      operations can leave untracked files in the source tree which can cause
-#      surprising effects.
-#
-#    - It becomes impossible to use "git grep" to find where a certain file is
-#      referenced. This operation is very common and people really do get
-#      confused when things aren't listed.
-#
-#    - It's easy to screw up. One common case is a build-time script that packs
-#      up a directory. The author notices that the script isn't re-run when the
-#      directory is updated, so adds a glob so all the files are listed as
-#      inputs. This seems to work great... until a file is deleted. When a
-#      file is deleted, all the inputs the glob lists will still be up to date
-#      and no command-lines will have been changed. The action will not be
-#      re-run and the build will be broken. It is possible to get this correct
-#      using glob, and it's possible to mess it up without glob, but globs make
-#      this situation much easier to create. if the build always lists the
-#      files and passes them to a script, it will always be correct.
+# discouraged except for gypi_to_gn calls.
+exec_script_allowlist = build_dotfile_settings.exec_script_allowlist +
+                        [ "//build_overrides/build.gni" ]
 
-exec_script_whitelist =
-    build_dotfile_settings.exec_script_whitelist + [
-      # Whitelist entries for //build should go into
-      # //build/dotfile_settings.gni instead, so that they can be shared
-      # with other repos. The entries in this list should be only for files
-      # in the Chromium repo outside of //build.
-      "//build_overrides/build.gni",
-    ]
+expand_directory_allowlist = build_dotfile_settings.expand_directory_allowlist
 
-# The python interpreter to use by default. On Windows, this will look
-# for python3.exe and python3.bat.
-script_executable = "python3"
+export_compile_commands = [ "*" ]
 
 default_args = {
   # Webrtc does not support component builds because we are not using the
@@ -156,13 +63,63 @@ default_args = {
 
   mac_sdk_min = "10.12"
 
+  ios_deployment_target = "14.0"
+
   # The SDK API level, in contrast, is set by build/android/AndroidManifest.xml.
-  android32_ndk_api_level = 16
-  android64_ndk_api_level = 21
+  android_ndk_api_level = 23
 
   # WebRTC does not provide the gflags dependency. Because libyuv uses it only
   # for unittests, it can be disabled (see third_party/libyuv/BUILD.gn)
   libyuv_use_gflags = false
 
+  enable_libaom = true
+
   gtest_enable_absl_printers = true
+
+  # Differently from Chromium, WebRTC still support SDK 21.
+  default_min_sdk_version = 23
+
+  # Prevent jsoncpp to pass -Wno-deprecated-declarations to users
+  jsoncpp_no_deprecated_declarations = false
+
+  # Fixes the abi-revision issue.
+  # TODO(https://bugs.webrtc.org/14437):  Remove this section if general
+  # Chromium fix resolves the problem.
+  fuchsia_sdk_readelf_exec =
+      "//third_party/llvm-build/Release+Asserts/bin/llvm-readelf"
+
+  # WebRTC doesn't use jni_zero's multiplexing. Since this causes an error
+  # let's temporarily disable it.
+  enable_jni_multiplexing = false
+
+  # use_fuzztest_wrapper adds a dependency to //base so we have to disable it.
+  use_fuzztest_wrapper = false
+
+  # Enable Rust in WebRTC
+  enable_rust = true
+  enable_rust_cxx = true
+  enable_chromium_prelude = true
+
+  # See context on https://issues.chromium.org/issues/415076048.
+  enable_js_protobuf = false
+
+  # OWT DIVERGES FROM WEBRTC HERE.
+  #
+  # Upstream WebRTC now defaults to Siso. Siso ships as a CIPD package
+  # (src/third_party/siso) and OWT's build scripts drive Ninja directly, so keep
+  # the Ninja generator.
+  use_siso = false
+
+  # OWT DIVERGES FROM WEBRTC HERE.
+  #
+  # Upstream points this at "//unsafe_buffers_paths.txt", which resolves to the
+  # WebRTC repo root in a standalone checkout. In OWT's layout WebRTC lives at
+  # //third_party/webrtc, and the paths listed *inside* that file are relative to
+  # the WebRTC root as well, so simply repointing it would still be wrong. The
+  # -Wunsafe-buffer-usage opt-in machinery is not something OWT needs, so leave
+  # it empty (the Chromium default) to switch it off.
+  clang_unsafe_buffers_paths = ""
+
+  # WebRTC must stay in C++20 for longer compared to Chromium.
+  use_cxx23 = false
 }

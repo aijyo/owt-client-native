@@ -5,9 +5,11 @@
 #include "talk/owt/sdk/base/customizedaudiocapturer.h"
 #include "webrtc/rtc_base/checks.h"
 #include "webrtc/rtc_base/logging.h"
-#include "webrtc/system_wrappers/include/sleep.h"
+// M151: system_wrappers/include/sleep.h was removed; the remaining
+// sleep helper is Thread::SleepMs.
+#include "rtc_base/thread.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 CustomizedAudioCapturer::CustomizedAudioCapturer(
@@ -135,9 +137,9 @@ bool CustomizedAudioCapturer::Playing() const {
 int32_t CustomizedAudioCapturer::StartRecording() {
   recording_ = true;
   const char* thread_name = "owt_audio_module_capture_thread";
-  thread_rec_ = rtc::PlatformThread::SpawnJoinable(
+  thread_rec_ = webrtc::PlatformThread::SpawnJoinable(
       [this] { RecThreadProcess(); }, thread_name,
-      rtc::ThreadAttributes().SetPriority(rtc::ThreadPriority::kRealtime));
+      webrtc::ThreadAttributes().SetPriority(webrtc::ThreadPriority::kRealtime));
   return 0;
 }
 int32_t CustomizedAudioCapturer::StopRecording() {
@@ -275,7 +277,7 @@ bool CustomizedAudioCapturer::RecThreadProcess() {
               static_cast<uint32_t>(recording_buffer_size_)) !=
           static_cast<uint32_t>(recording_buffer_size_)) {
         mutex_.Unlock();
-        SleepMs(1);
+        webrtc::Thread::SleepMs(1);
         RTC_LOG(LS_ERROR) << "Get audio frames failed.";
         last_thread_rec_end_time_ = clock_->CurrentNtpInMilliseconds();
         continue;
@@ -293,7 +295,7 @@ bool CustomizedAudioCapturer::RecThreadProcess() {
     need_sleep_ms_ = 10 - cost_ms + need_sleep_ms_ - real_sleep_ms_ - loop_cost_ms;
     if (need_sleep_ms_ > 0) {
       current_time = clock_->CurrentNtpInMilliseconds();
-      SleepMs(need_sleep_ms_);
+      webrtc::Thread::SleepMs(need_sleep_ms_);
       real_sleep_ms_ = clock_->CurrentNtpInMilliseconds() - current_time;
     } else {
       RTC_LOG(LS_WARNING) << "Cost too much time to get audio frames. This may "

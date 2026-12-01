@@ -1,0 +1,15 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -845,7 +845,10 @@ group("poison_software_video_codecs") {
+ group("poison_default_neural_residual_echo_estimator") {
+ }
+ 
+-if (!build_with_chromium) {
++# The embedded Ninja build does not consume the standalone Siso log.
++import("//build/toolchain/siso.gni")
++if (!build_with_chromium && (!build_with_owt || use_siso) &&
++    current_toolchain == default_toolchain) {
+   # Write debug logs to gn_logs.txt.
+   # This is also required for Siso builds.
+   import("//build/gn_logs.gni")

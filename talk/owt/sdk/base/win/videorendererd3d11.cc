@@ -15,7 +15,7 @@
 #include "webrtc/api/video/i420_buffer.h"
 #include "webrtc/common_video/libyuv/include/webrtc_libyuv.h"
 
-using namespace rtc;
+using namespace webrtc;
 
 namespace owt {
 namespace base {
@@ -114,7 +114,7 @@ void WebrtcVideoRendererD3D11Impl::OnFrame(
   } else {  // I420 frame passed.
     // First scale down to target window size.
     webrtc::VideoFrame new_frame(video_frame);
-    rtc::scoped_refptr<webrtc::I420Buffer> scaled_buffer =
+    webrtc::scoped_refptr<webrtc::I420Buffer> scaled_buffer =
         I420Buffer::Create(window_width, window_height);
     auto i420_buffer = video_frame.video_frame_buffer()->ToI420();
     scaled_buffer->ScaleFrom(*i420_buffer);

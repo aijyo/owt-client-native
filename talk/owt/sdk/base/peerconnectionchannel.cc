@@ -7,9 +7,8 @@
 #include "webrtc/api/peer_connection_interface.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/rtc_base/thread.h"
-#include "webrtc/system_wrappers/include/field_trial.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 PeerConnectionChannel::PeerConnectionChannel(
@@ -31,8 +30,12 @@ bool PeerConnectionChannel::InitializePeerConnection() {
   audio_transceiver_direction_ = webrtc::RtpTransceiverDirection::kSendRecv;
   video_transceiver_direction_ = webrtc::RtpTransceiverDirection::kSendRecv;
   configuration_.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
-  if (configuration_.crypto_options)
-    configuration_.media_config.enable_dscp = true;
+  // M151: RTCConfiguration::crypto_options went from
+  // absl::optional<CryptoOptions> to a plain CryptoOptions, so it can no
+  // longer be tested for "was it supplied". OWT never sets it, so this guard
+  // was always false and enable_dscp was never turned on -- preserving that
+  // rather than enabling DSCP unconditionally, which would be a behaviour
+  // change.
   peer_connection_ =
       (factory_->CreatePeerConnection(configuration_, this)).get();
   if (!peer_connection_.get()) {
@@ -45,7 +48,7 @@ bool PeerConnectionChannel::InitializePeerConnection() {
 }
 void PeerConnectionChannel::ApplyBitrateSettings() {
   RTC_CHECK(peer_connection_);
-  std::vector<rtc::scoped_refptr<webrtc::RtpSenderInterface>> senders =
+  std::vector<webrtc::scoped_refptr<webrtc::RtpSenderInterface>> senders =
       peer_connection_->GetSenders();
   if (senders.size() == 0) {
     RTC_LOG(LS_WARNING) << "Cannot set max bitrate without stream added.";
@@ -65,7 +68,7 @@ void PeerConnectionChannel::ApplyBitrateSettings() {
           if (configuration_.audio.size() > 0 &&
               configuration_.audio[0].max_bitrate > 0) {
             rtp_parameters.encodings[idx].max_bitrate_bps =
-                absl::optional<int>(configuration_.audio[0].max_bitrate * 1024);
+                std::optional<int>(configuration_.audio[0].max_bitrate * 1024);
             sender->SetParameters(rtp_parameters);
           }
         } else if (sender_track->kind() ==
@@ -73,7 +76,7 @@ void PeerConnectionChannel::ApplyBitrateSettings() {
           if (configuration_.video.size() > 0 &&
               configuration_.video[0].max_bitrate > 0) {
             rtp_parameters.encodings[idx].max_bitrate_bps =
-                absl::optional<int>(configuration_.video[0].max_bitrate * 1024);
+                std::optional<int>(configuration_.video[0].max_bitrate * 1024);
             sender->SetParameters(rtp_parameters);
           }
         }
@@ -84,13 +87,13 @@ void PeerConnectionChannel::ApplyBitrateSettings() {
 }
 
 void PeerConnectionChannel::AddTransceiver(
-    rtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
+    webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
     const webrtc::RtpTransceiverInit& init) {
   peer_connection_->AddTransceiver(track, init);
 }
 
 void PeerConnectionChannel::AddTransceiver(
-    cricket::MediaType media_type,
+    webrtc::MediaType media_type,
     const webrtc::RtpTransceiverInit& init) {
   peer_connection_->AddTransceiver(media_type, init);
 }
@@ -146,16 +149,15 @@ void PeerConnectionChannel::OnSetLocalSessionDescriptionFailure(
 }
 void PeerConnectionChannel::OnIceCandidate(
     const webrtc::IceCandidateInterface* candidate) {}
-void PeerConnectionChannel::OnIceCandidatesRemoved(
-    const std::vector<cricket::Candidate>& candidates) {}
+// M151: OnIceCandidatesRemoved was removed from PeerConnectionObserver.
 void PeerConnectionChannel::OnSignalingChange(
     webrtc::PeerConnectionInterface::SignalingState new_state) {}
 void PeerConnectionChannel::OnAddStream(
-    rtc::scoped_refptr<MediaStreamInterface> stream) {}
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {}
 void PeerConnectionChannel::OnRemoveStream(
-    rtc::scoped_refptr<MediaStreamInterface> stream) {}
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {}
 void PeerConnectionChannel::OnDataChannel(
-    rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {}
+    webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {}
 void PeerConnectionChannel::OnRenegotiationNeeded() {}
 void PeerConnectionChannel::OnIceConnectionChange(
     webrtc::PeerConnectionInterface::IceConnectionState new_state) {}

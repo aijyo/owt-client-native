@@ -7,4 +7,5 @@
 /third_party
 /tools
 /dist
+__pycache__/
 /talk/owt/docs/ios/html

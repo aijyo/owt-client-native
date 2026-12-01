@@ -5,7 +5,7 @@
 #include "talk/owt/sdk/base/codecutils.h"
 #include "absl/memory/memory.h"
 #include "absl/strings/match.h"
-#include "absl/types/optional.h"
+#include <optional>
 #include "api/video_codecs/h264_profile_level_id.h"
 #include "media/base/media_constants.h"
 
@@ -15,14 +15,14 @@ namespace base {
 webrtc::SdpVideoFormat CreateH264Format(webrtc::H264Profile profile,
                                         webrtc::H264Level level,
                                         const std::string& packetization_mode) {
-  const absl::optional<std::string> profile_string =
+  const std::optional<std::string> profile_string =
       webrtc::H264ProfileLevelIdToString(
           webrtc::H264ProfileLevelId(profile, level));
   return webrtc::SdpVideoFormat(
-      cricket::kH264CodecName,
-      {{cricket::kH264FmtpProfileLevelId, *profile_string},
-       {cricket::kH264FmtpLevelAsymmetryAllowed, "1"},
-       {cricket::kH264FmtpPacketizationMode, packetization_mode}});
+      webrtc::kH264CodecName,
+      {{webrtc::kH264FmtpProfileLevelId, *profile_string},
+       {webrtc::kH264FmtpLevelAsymmetryAllowed, "1"},
+       {webrtc::kH264FmtpPacketizationMode, packetization_mode}});
 }
 
 std::vector<webrtc::SdpVideoFormat> CodecUtils::SupportedH264Codecs() {
@@ -38,31 +38,31 @@ std::vector<webrtc::SdpVideoFormat> CodecUtils::SupportedH264Codecs() {
 
 #ifdef WEBRTC_USE_H265
 std::vector<webrtc::SdpVideoFormat> CodecUtils::GetSupportedH265Codecs() {
-  return {webrtc::SdpVideoFormat(cricket::kH265CodecName,
-                                 {{cricket::kH265FmtpProfileSpace, "0"},
-                                  {cricket::kH265FmtpProfileId, "1"},
-                                  {cricket::kH265FmtpTierFlag, "0"},
-                                  {cricket::kH265FmtpLevelId, "120"}}),
-          webrtc::SdpVideoFormat(cricket::kH265CodecName,
-                                 {{cricket::kH265FmtpProfileSpace, "0"},
-                                  {cricket::kH265FmtpProfileId, "2"},
-                                  {cricket::kH265FmtpTierFlag, "0"},
-                                  {cricket::kH265FmtpLevelId, "120"}})};
+  return {webrtc::SdpVideoFormat(webrtc::kH265CodecName,
+                                 {{webrtc::kH265FmtpProfileSpace, "0"},
+                                  {webrtc::kH265FmtpProfileId, "1"},
+                                  {webrtc::kH265FmtpTierFlag, "0"},
+                                  {webrtc::kH265FmtpLevelId, "120"}}),
+          webrtc::SdpVideoFormat(webrtc::kH265CodecName,
+                                 {{webrtc::kH265FmtpProfileSpace, "0"},
+                                  {webrtc::kH265FmtpProfileId, "2"},
+                                  {webrtc::kH265FmtpTierFlag, "0"},
+                                  {webrtc::kH265FmtpLevelId, "120"}})};
 }
 #endif
 webrtc::VideoCodecType CodecUtils::ConvertSdpFormatToCodecType(
     webrtc::SdpVideoFormat format) {
-  if (absl::EqualsIgnoreCase(format.name, cricket::kVp8CodecName)) {
+  if (absl::EqualsIgnoreCase(format.name, webrtc::kVp8CodecName)) {
     return webrtc::kVideoCodecVP8;
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kVp9CodecName)) {
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kVp9CodecName)) {
     return webrtc::kVideoCodecVP9;
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kH264CodecName)) {
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kH264CodecName)) {
     return webrtc::kVideoCodecH264;
 #ifdef WEBRTC_USE_H265
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kH265CodecName)) {
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kH265CodecName)) {
     return webrtc::kVideoCodecH265;
 #endif
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kAv1CodecName)) {
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kAv1CodecName)) {
     return webrtc::kVideoCodecAV1;
   } else {
     return webrtc::kVideoCodecGeneric;

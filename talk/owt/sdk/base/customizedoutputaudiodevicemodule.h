@@ -9,6 +9,7 @@
 #include "third_party/webrtc/modules/audio_device/audio_device_buffer.h"
 #include "third_party/webrtc/modules/audio_device/include/fake_audio_device.h"
 #include "third_party/webrtc/rtc_base/platform_thread.h"
+#include "api/environment/environment.h"
 
 namespace owt {
 namespace base {
@@ -28,9 +29,12 @@ class CustomizedOutputAudioDeviceModule : public webrtc::FakeAudioDeviceModule {
  private:
   bool PlayThreadProcess();
 
+  // M151: AudioDeviceBuffer takes a const Environment&. Declared before
+  // the buffer so it is constructed first.
+  webrtc::Environment env_;
   std::unique_ptr<webrtc::TaskQueueFactory> task_queue_factory_;
   std::unique_ptr<webrtc::AudioDeviceBuffer> audio_device_buffer_;
-  std::unique_ptr<rtc::PlatformThread> play_thread_;
+  std::unique_ptr<webrtc::PlatformThread> play_thread_;
   size_t playout_frames_in_10ms_;
   bool playing_ = false;
   int64_t last_call_millis_ = 0;

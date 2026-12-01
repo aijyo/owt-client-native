@@ -114,7 +114,7 @@ bool VideoCaptureMF::Init(const char* device_unique_id_utf8, int32_t width,
   CComPtr<IMFMediaSourceEx> media_source_ex = nullptr;
   if (output_capability_.videoType == webrtc::VideoType::kNV12) {
     // Sharing the buffer is only when the camera output is NV12
-    manager_ = rtc::make_ref_counted<owt::base::D3D11Manager>();
+    manager_ = webrtc::make_ref_counted<owt::base::D3D11Manager>();
     if (!manager_->Init()) {
       RTC_LOG(LS_ERROR) << "Failed to initialize D3dD11 Manager.";
       return false;
@@ -235,13 +235,13 @@ bool VideoCaptureMF::StopCapture() {
 }
 
 // VideoSourceInterface Methods
-void VideoCaptureMF::AddOrUpdateSink(rtc::VideoSinkInterface<VideoFrame>* sink,
-    const rtc::VideoSinkWants& wants) {
+void VideoCaptureMF::AddOrUpdateSink(webrtc::VideoSinkInterface<VideoFrame>* sink,
+    const webrtc::VideoSinkWants& wants) {
   webrtc::MutexLock lock(&mutex_);
   broadcaster_.AddOrUpdateSink(sink, wants);
 }
 
-void VideoCaptureMF::RemoveSink(rtc::VideoSinkInterface<VideoFrame>* sink)
+void VideoCaptureMF::RemoveSink(webrtc::VideoSinkInterface<VideoFrame>* sink)
 {
   webrtc::MutexLock lock(&mutex_);
   broadcaster_.RemoveSink(sink);
@@ -299,7 +299,7 @@ void VideoCaptureMF::IncomingFrame(IMFMediaBuffer*& frame, int64_t capture_time)
   const int32_t width = output_capability_.width;
   const int32_t height = output_capability_.height;
 
-  rtc::scoped_refptr<VideoFrameBuffer> buffer;
+  webrtc::scoped_refptr<VideoFrameBuffer> buffer;
 
   HRESULT hr = S_OK;
   CComPtr<ID3D11Texture2D> texture;
@@ -350,7 +350,7 @@ void VideoCaptureMF::IncomingFrame(IMFMediaBuffer*& frame, int64_t capture_time)
       // Setting absolute height (in case it was negative).
       // In Windows, the image starts bottom left, instead of top left.
       // Setting a negative source height, inverts the image (within LibYuv).
-      rtc::scoped_refptr<I420Buffer> i420_buffer = I420Buffer::Create(
+      webrtc::scoped_refptr<I420Buffer> i420_buffer = I420Buffer::Create(
           target_width, target_height, stride_y, stride_uv, stride_uv);
 
       int ret = libyuv::ConvertToI420(
@@ -381,7 +381,7 @@ void VideoCaptureMF::IncomingFrame(IMFMediaBuffer*& frame, int64_t capture_time)
   VideoFrame captured_frame = VideoFrame::Builder()
                                 .set_video_frame_buffer(buffer)
                                 .set_timestamp_rtp(0)
-                                .set_timestamp_ms(rtc::TimeMillis())
+                                .set_timestamp_ms(webrtc::TimeMillis())
                                 .set_rotation(kVideoRotation_0)
                                 .build();
 

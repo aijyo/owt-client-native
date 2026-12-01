@@ -63,6 +63,20 @@ struct OWT_EXPORT IcePortRange {
 */
 class OWT_EXPORT GlobalConfiguration {
   friend class PeerConnectionDependencyFactory;
+  // M151: these three read configuration that used to reach them indirectly.
+  //
+  // PeerConnectionDependencyFactory formatted values from this class into a
+  // WebRTC field trial string (OWT-H264TemporalLayers, OWT-RangeExtension,
+  // WebRTC-EncoderDataDumpDirectory) and these components read them back out
+  // via webrtc::field_trial::. M151 deleted that global API -- field trials are
+  // scoped to an Environment now -- so they read the source of truth directly.
+  //
+  // Declared as friends rather than by making the getters public: this is a
+  // shipped SDK header, and widening it would change the public API surface for
+  // consumers. The accessors stay private.
+  friend class MediaUtils;
+  friend class ExternalVideoDecoderFactory;
+  friend class MSDKVideoEncoder;
 
  public:
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)

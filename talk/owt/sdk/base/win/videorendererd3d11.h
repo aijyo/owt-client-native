@@ -37,7 +37,7 @@ namespace owt {
 namespace base {
 
 class WebrtcVideoRendererD3D11Impl
-    : public rtc::VideoSinkInterface<webrtc::VideoFrame> {
+    : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
   WebrtcVideoRendererD3D11Impl(HWND wnd);
   virtual void OnFrame(const webrtc::VideoFrame& frame) override;

@@ -25,7 +25,7 @@
   if (_mediaStream == nil) {
     _mediaStream = [[RTCMediaStream alloc]
           initWithFactory:[RTCPeerConnectionFactory sharedInstance]
-        nativeMediaStream:rtc::scoped_refptr<webrtc::MediaStreamInterface>(
+        nativeMediaStream:webrtc::scoped_refptr<webrtc::MediaStreamInterface>(
                               nativeStream->MediaStream())];
   }
   if ([_mediaStream.videoTracks count] == 0)
@@ -71,7 +71,7 @@
       _nativeStream->MediaStream() != _mediaStream.nativeMediaStream) {
     _mediaStream = [[RTCMediaStream alloc]
           initWithFactory:[RTCPeerConnectionFactory sharedInstance]
-        nativeMediaStream:rtc::scoped_refptr<webrtc::MediaStreamInterface>(
+        nativeMediaStream:webrtc::scoped_refptr<webrtc::MediaStreamInterface>(
                               stream->MediaStream())];
   }
 }

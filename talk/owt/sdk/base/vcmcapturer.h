@@ -22,7 +22,7 @@
 namespace owt {
 namespace base {
 class VcmCapturer : public CameraVideoCapturer,
-                    public rtc::VideoSinkInterface<webrtc::VideoFrame> {
+                    public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
   static VcmCapturer* Create(size_t width,
                              size_t height,
@@ -39,14 +39,14 @@ class VcmCapturer : public CameraVideoCapturer,
             size_t target_fps,
             size_t capture_device_index);
   void Destroy();
-  rtc::scoped_refptr<webrtc::VideoCaptureModule> CreateDeviceOnVCMThread(
+  webrtc::scoped_refptr<webrtc::VideoCaptureModule> CreateDeviceOnVCMThread(
       const char* unique_device_utf8);
   int32_t StartCaptureOnVCMThread(webrtc::VideoCaptureCapability);
   int32_t StopCaptureOnVCMThread();
   void ReleaseOnVCMThread();
-  rtc::scoped_refptr<webrtc::VideoCaptureModule> vcm_;
+  webrtc::scoped_refptr<webrtc::VideoCaptureModule> vcm_;
   webrtc::VideoCaptureCapability capability_;
-  std::unique_ptr<rtc::Thread> vcm_thread_;
+  std::unique_ptr<webrtc::Thread> vcm_thread_;
 };
 
 }  // namespace base

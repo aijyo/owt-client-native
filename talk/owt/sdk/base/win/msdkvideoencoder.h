@@ -108,7 +108,7 @@ class MSDKVideoEncoder : public webrtc::VideoEncoder {
   mfxFrameAllocResponse m_enc_response_;
   mfxFrameSurface1* m_penc_surfaces_;  // frames array for encoder
   mfxU32 m_frames_processed_;
-  std::unique_ptr<rtc::Thread> encoder_thread_;
+  std::unique_ptr<webrtc::Thread> encoder_thread_;
   std::atomic<bool> inited_;
 
   // Gof related information for VP9 codec specific info.

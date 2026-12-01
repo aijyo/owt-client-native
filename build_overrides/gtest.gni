@@ -1,11 +1,15 @@
-# Copyright 2016 The Chromium Authors. All rights reserved.
-# Use of this source code is governed by a BSD-style license that can be
-# found in the LICENSE file.
+# Copyright (c) 2016 The WebRTC project authors. All Rights Reserved.
+#
+# Use of this source code is governed by a BSD-style license
+# that can be found in the LICENSE file in the root of the source
+# tree. An additional intellectual property rights grant can be found
+# in the file PATENTS.  All contributing project authors may
+# be found in the AUTHORS file in the root of the source tree.
 
-# Exclude support for registering main function in multi-process tests.
+# Include support for registering main function in multi-process tests.
 gtest_include_multiprocess = true
 
-# Exclude support for platform-specific operations across unit tests.
+# Include support for platform-specific operations across unit tests.
 gtest_include_platform_test = true
 
 # Exclude support for testing Objective C code on OS X and iOS.

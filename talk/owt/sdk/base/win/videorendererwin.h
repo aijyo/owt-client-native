@@ -17,7 +17,7 @@
 namespace owt {
 namespace base {
 class WebrtcVideoRendererD3D9Impl
-    : public rtc::VideoSinkInterface<webrtc::VideoFrame> {
+    : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
   WebrtcVideoRendererD3D9Impl(HWND wnd)
       : wnd_(wnd),
@@ -33,10 +33,10 @@ class WebrtcVideoRendererD3D9Impl
   bool inited_for_raw_;
   size_t width_;
   size_t height_;
-  rtc::scoped_refptr<IDirect3D9> m_d3d_;
-  rtc::scoped_refptr<IDirect3DDevice9> m_d3d_device_;
-  rtc::scoped_refptr<IDirect3DTexture9> m_texture_;
-  rtc::scoped_refptr<IDirect3DVertexBuffer9> m_vertex_buffer_;
+  webrtc::scoped_refptr<IDirect3D9> m_d3d_;
+  webrtc::scoped_refptr<IDirect3DDevice9> m_d3d_device_;
+  webrtc::scoped_refptr<IDirect3DTexture9> m_texture_;
+  webrtc::scoped_refptr<IDirect3DVertexBuffer9> m_vertex_buffer_;
 };
 }
 }

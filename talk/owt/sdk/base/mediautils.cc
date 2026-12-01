@@ -2,15 +2,18 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
+#include <span>
 #include <map>
 #include <string>
-#include "absl/types/optional.h"
+#include <optional>
+#include "talk/owt/sdk/include/cpp/owt/base/globalconfiguration.h"
 #include "webrtc/common_video/h264/h264_common.h"
-#include "webrtc/common_video/h264/prefix_parser.h"
+// M151: PrefixParser is vendored into OWT -- it was an
+// owt-deps-webrtc fork addition and never existed upstream.
+#include "talk/owt/sdk/base/h264/prefix_parser.h"
 #include "webrtc/rtc_base/checks.h"
 #include "webrtc/rtc_base/bit_buffer.h"
 #include "webrtc/rtc_base/string_to_number.h"
-#include "system_wrappers/include/field_trial.h"
 #include "talk/owt/sdk/base/mediautils.h"
 
 namespace owt {
@@ -104,12 +107,22 @@ std::string MediaUtils::VideoCodecToString(const VideoCodec& video_codec) {
     return "unknown";
   }
 }
-absl::optional<unsigned int> MediaUtils::GetH264TemporalLayers() {
-  std::string experiment_value =
-      webrtc::field_trial::FindFullName("OWT-H264TemporalLayers");
-  unsigned int layers = 1;
-  if (sscanf(experiment_value.c_str(), "%u", &layers) != 1)
-    return absl::nullopt;
+std::optional<unsigned int> MediaUtils::GetH264TemporalLayers() {
+  // M151: read GlobalConfiguration directly instead of going through a WebRTC
+  // field trial.
+  //
+  // This value has always originated in GlobalConfiguration --
+  // PeerConnectionDependencyFactory formatted it into the "OWT-H264TemporalLayers"
+  // trial string purely so this function could parse it back out. Nothing in
+  // WebRTC ever read it. M151 removed the global webrtc::field_trial:: API
+  // (trials are scoped to an Environment now), so the round trip is both
+  // impossible and pointless.
+  //
+  // Behaviour is unchanged: GlobalConfiguration defaults h264_temporal_layers_
+  // to 1, and the sole caller used .value_or(1) for the previously-unparseable
+  // case.
+  unsigned int layers =
+      static_cast<unsigned int>(GlobalConfiguration::GetH264TemporalLayers());
   layers = std::min(layers, 4u);
   layers = std::max(layers, 1u);
   return layers;
@@ -117,7 +130,7 @@ absl::optional<unsigned int> MediaUtils::GetH264TemporalLayers() {
 bool ParseSlice(const uint8_t* slice, size_t length, int& temporal_id, int& priority_id, bool& is_idr) {
   using namespace webrtc;
   webrtc::H264::NaluType nalu_type = webrtc::H264::ParseNaluType(slice[0]);
-  absl::optional<PrefixParser::PrefixState> prefix_state;
+  std::optional<PrefixParser::PrefixState> prefix_state;
   switch (nalu_type) {
     case H264::NaluType::kPrefix: {
       prefix_state = PrefixParser::ParsePrefix(
@@ -147,7 +160,8 @@ bool MediaUtils::GetH264TemporalInfo(uint8_t* buffer, size_t buffer_length,
   bool prefix_nal_found = false;
   bool idr_nal_found = false;
   std::vector<webrtc::H264::NaluIndex> nalu_indices =
-      webrtc::H264::FindNaluIndices(buffer, buffer_length);
+      webrtc::H264::FindNaluIndices(
+          std::span<const uint8_t>(buffer, buffer_length));  // M151: takes a span
   for (const webrtc::H264::NaluIndex& index : nalu_indices) {
     prefix_nal_found |= ParseSlice(&buffer[index.payload_start_offset],
       index.payload_size, temporal_id, priority_id, idr_nal_found);
@@ -156,10 +170,10 @@ bool MediaUtils::GetH264TemporalInfo(uint8_t* buffer, size_t buffer_length,
   return prefix_nal_found;
 }
 
-absl::optional<AV1Profile> StringToAV1Profile(const std::string& str) {
-  const absl::optional<int> i = rtc::StringToNumber<int>(str);
+std::optional<AV1Profile> StringToAV1Profile(const std::string& str) {
+  const std::optional<int> i = webrtc::StringToNumber<int>(str);
   if (!i.has_value())
-    return absl::nullopt;
+    return std::nullopt;
 
   switch (i.value()) {
     case 0:
@@ -169,15 +183,15 @@ absl::optional<AV1Profile> StringToAV1Profile(const std::string& str) {
     case 2:
       return AV1Profile::kProfessional;
     default:
-      return absl::nullopt;
+      return std::nullopt;
   }
 }
 
-absl::optional<H265ProfileId> StringToH265Profile(const std::string& str) {
+std::optional<H265ProfileId> StringToH265Profile(const std::string& str) {
 #ifdef OWT_USE_MSDK
-  const absl::optional<int> i = rtc::StringToNumber<int>(str);
+  const std::optional<int> i = webrtc::StringToNumber<int>(str);
   if (!i.has_value())
-    return absl::nullopt;
+    return std::nullopt;
   // See ISO/IEC-23008-2 section A.3.5. we use the general_profile_idc
   // as the profile-id per RFC 7798.
   switch (i.value()) {
@@ -194,13 +208,13 @@ absl::optional<H265ProfileId> StringToH265Profile(const std::string& str) {
       return H265ProfileId::kScc;
 #endif
     default:
-      return absl::nullopt;
+      return std::nullopt;
   }
 #endif
-  return absl::nullopt;
+  return std::nullopt;
 }
 
-absl::optional<AV1Profile> MediaUtils::ParseSdpForAV1Profile(
+std::optional<AV1Profile> MediaUtils::ParseSdpForAV1Profile(
     const webrtc::SdpVideoFormat::Parameters& params) {
   const char kAV1FmtpProfileId[] = "profile";
   const auto profile_it = params.find(kAV1FmtpProfileId);
@@ -210,7 +224,7 @@ absl::optional<AV1Profile> MediaUtils::ParseSdpForAV1Profile(
   return StringToAV1Profile(profile_str);
 }
 
-absl::optional<H265ProfileId> MediaUtils::ParseSdpForH265Profile(
+std::optional<H265ProfileId> MediaUtils::ParseSdpForH265Profile(
     const webrtc::SdpVideoFormat::Parameters& params) {
   const char kHEVCFmtpProfileId[] = "profile-id";
   const auto profile_it = params.find(kHEVCFmtpProfileId);
@@ -221,22 +235,22 @@ absl::optional<H265ProfileId> MediaUtils::ParseSdpForH265Profile(
 }
 
 #ifdef OWT_USE_FFMPEG
-absl::optional<AVCodecID> MediaUtils::GetFfmpegCodecId(
+std::optional<AVCodecID> MediaUtils::GetFfmpegCodecId(
     const owt::base::VideoCodec& video_codec) {
   auto it = video_codec_id_map.find(video_codec);
   if (it == video_codec_id_map.end()) {
-    return absl::nullopt;
+    return std::nullopt;
   }
-  return absl::make_optional(it->second);
+  return std::make_optional(it->second);
 }
 
-absl::optional<AVCodecID> MediaUtils::GetFfmpegCodecId(
+std::optional<AVCodecID> MediaUtils::GetFfmpegCodecId(
     const webrtc::VideoCodecType& video_codec) {
   auto it = webrtc_video_codec_id_map.find(video_codec);
   if (it == webrtc_video_codec_id_map.end()) {
-    return absl::nullopt;
+    return std::nullopt;
   }
-  return absl::make_optional(it->second);
+  return std::make_optional(it->second);
 }
 #endif
 

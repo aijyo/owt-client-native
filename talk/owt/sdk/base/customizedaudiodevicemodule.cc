@@ -13,11 +13,18 @@
 #include "talk/owt/sdk/base/customizedoutputaudiodevicemodule.h"
 #include "webrtc/api/make_ref_counted.h"
 #include "webrtc/common_audio/signal_processing/include/signal_processing_library.h"
-#include "webrtc/modules/audio_device/audio_device_config.h"
+// M151: modules/audio_device/audio_device_config.h was removed. It only
+// supplied WEBRTC_INCLUDE_INTERNAL_AUDIO_DEVICE, which now comes from the
+// GN arg rtc_include_internal_audio_device.
 #include "webrtc/modules/audio_device/audio_device_impl.h"
 #include "webrtc/modules/audio_device/include/fake_audio_device.h"
 #include "webrtc/rtc_base/ref_counted_object.h"
 #include "webrtc/rtc_base/time_utils.h"
+// M151: AudioDeviceBuffer (and AudioDeviceModuleImpl::Create) now take a const Environment&
+// instead of a TaskQueueFactory*. CreateEnvironment() supplies the default clock and
+// task queue factory, which is what the old task_queue_factory_ member provided.
+#include "api/environment/environment.h"
+#include "api/environment/environment_factory.h"
 
 // Code partly borrowed from WebRTC project's audio device moudule implementation.
 #define CHECK_INITIALIZED() \
@@ -41,11 +48,11 @@ namespace base {
 // ----------------------------------------------------------------------------
 //  CustomizedAudioDeviceModule::Create()
 // ----------------------------------------------------------------------------
-rtc::scoped_refptr<AudioDeviceModule> CustomizedAudioDeviceModule::Create(
+webrtc::scoped_refptr<AudioDeviceModule> CustomizedAudioDeviceModule::Create(
     std::unique_ptr<AudioFrameGeneratorInterface> frame_generator) {
   // Create the generic ref counted implementation.
-  rtc::scoped_refptr<CustomizedAudioDeviceModule> audioDevice(
-      rtc::make_ref_counted<CustomizedAudioDeviceModule>());
+  webrtc::scoped_refptr<CustomizedAudioDeviceModule> audioDevice(
+      webrtc::make_ref_counted<CustomizedAudioDeviceModule>());
   // Create the customized implementation.
   if (audioDevice->CreateCustomizedAudioDevice(std::move(frame_generator)) ==
       -1) {
@@ -65,10 +72,11 @@ rtc::scoped_refptr<AudioDeviceModule> CustomizedAudioDeviceModule::Create(
 //  CustomizedAudioDeviceModule - ctor
 // ----------------------------------------------------------------------------
 CustomizedAudioDeviceModule::CustomizedAudioDeviceModule()
-    : task_queue_factory_(webrtc::CreateDefaultTaskQueueFactory()),
+    : env_(webrtc::CreateEnvironment()),
+      task_queue_factory_(webrtc::CreateDefaultTaskQueueFactory()),
       _ptrAudioDevice(nullptr),
-      _ptrAudioDeviceBuffer(new webrtc::AudioDeviceBuffer(task_queue_factory_.get())),
-      _lastProcessTime(rtc::TimeMillis()),
+      _ptrAudioDeviceBuffer(new webrtc::AudioDeviceBuffer(env_)),
+      _lastProcessTime(webrtc::TimeMillis()),
       _initialized(false){
   CreateOutputAdm();
 }
@@ -595,11 +603,12 @@ int CustomizedAudioDeviceModule::GetRecordAudioParameters(
 void CustomizedAudioDeviceModule::CreateOutputAdm() {
   if (_outputAdm == nullptr) {
 #if defined(WEBRTC_INCLUDE_INTERNAL_AUDIO_DEVICE)
+    // M151: Create(const Environment&, AudioLayer).
     _outputAdm = webrtc::AudioDeviceModuleImpl::Create(
-        AudioDeviceModule::kPlatformDefaultAudio, task_queue_factory_.get());
+        env_, AudioDeviceModule::kPlatformDefaultAudio);
 #else
-    _outputAdm = rtc::scoped_refptr<CustomizedOutputAudioDeviceModule>(
-        new rtc::RefCountedObject<CustomizedOutputAudioDeviceModule>());
+    _outputAdm = webrtc::scoped_refptr<CustomizedOutputAudioDeviceModule>(
+        new webrtc::RefCountedObject<CustomizedOutputAudioDeviceModule>());
 #endif
   }
 }

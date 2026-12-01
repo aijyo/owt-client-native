@@ -11,10 +11,14 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 
-#include "modules/video_coding/codecs/h265/include/h265_globals.h"
+// M151 deleted modules/video_coding/codecs/h265/include/h265_globals.h. It only
+// declared RTP packetization types (RTPVideoHeaderH265, H265NaluInfo,
+// H265PacketizationMode, H265PacketizationTypes) -- none of which this decoder
+// uses. What it actually needs is H265BitstreamParser (included below) and
+// kVideoCodecH265, so the include was dead even before it was removed upstream.
 
 extern "C" {
-#include "third_party/ffmpeg/libavcodec/avcodec.h"
+#include <libavcodec/avcodec.h>
 }  // extern "C"
 
 #include "api/video_codecs/video_decoder.h"

@@ -23,24 +23,24 @@
 namespace owt {
 namespace base {
 
-class CameraVideoCapturer : public rtc::VideoSourceInterface<webrtc::VideoFrame> {
+class CameraVideoCapturer : public webrtc::VideoSourceInterface<webrtc::VideoFrame> {
  public:
   CameraVideoCapturer();
   ~CameraVideoCapturer() override;
 
-  void AddOrUpdateSink(rtc::VideoSinkInterface<webrtc::VideoFrame>* sink,
-                       const rtc::VideoSinkWants& wants) override;
-  void RemoveSink(rtc::VideoSinkInterface<webrtc::VideoFrame>* sink) override;
+  void AddOrUpdateSink(webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink,
+                       const webrtc::VideoSinkWants& wants) override;
+  void RemoveSink(webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink) override;
 
  protected:
   void OnFrame(const webrtc::VideoFrame& frame);
-  rtc::VideoSinkWants GetSinkWants();
+  webrtc::VideoSinkWants GetSinkWants();
 
  private:
   void UpdateVideoAdapter();
 
-  rtc::VideoBroadcaster broadcaster_;
-  cricket::VideoAdapter video_adapter_;
+  webrtc::VideoBroadcaster broadcaster_;
+  webrtc::VideoAdapter video_adapter_;
 };
 }  // namespace base
 }  // namespace owt

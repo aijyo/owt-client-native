@@ -21,10 +21,11 @@
 #include "webrtc/rtc_base/thread.h"
 #include "webrtc/system_wrappers/include/clock.h"
 #include "talk/owt/sdk/include/cpp/owt/base/stream.h"
+#include "rtc_base/checks.h"
 
 namespace owt {
 namespace base {
-class ScreenCaptureThread : public rtc::Thread {
+class ScreenCaptureThread : public webrtc::Thread {
  public:
   ScreenCaptureThread();
   virtual void Run() override;
@@ -39,10 +40,26 @@ class BasicDesktopCapturer : public webrtc::VideoCaptureModule,
   virtual ~BasicDesktopCapturer() {}
 
   virtual void RegisterCaptureDataCallback(
-      rtc::VideoSinkInterface<webrtc::VideoFrame>* dataCallback) override {
+      webrtc::VideoSinkInterface<webrtc::VideoFrame>* dataCallback) override {
     webrtc::MutexLock lock(&datacb_lock_);
     data_callback_ = dataCallback;
     return;
+  }
+  // M151 added a second RegisterCaptureDataCallback overload, for capture
+  // sources that can hand out undecoded frames (see
+  // modules/video_capture/raw_video_sink_interface.h). It is pure virtual, so
+  // it has to be implemented or the class stays abstract.
+  //
+  // OWT's desktop capturers always deliver a decoded webrtc::VideoFrame through
+  // the overload above, so there is nothing to feed a raw sink. Upstream's own
+  // VideoCaptureImpl treats the two callbacks as mutually exclusive; here the
+  // raw path simply does not exist, and registering one would silently receive
+  // no frames -- so say so loudly in debug rather than accept it.
+  virtual void RegisterCaptureDataCallback(
+      webrtc::RawVideoSinkInterface* /*dataCallback*/) override {
+    RTC_DCHECK_NOTREACHED()
+        << "BasicDesktopCapturer produces decoded frames only; register a "
+           "VideoSinkInterface<VideoFrame> instead.";
   }
   virtual void DeRegisterCaptureDataCallback() override {
     webrtc::MutexLock lock(&datacb_lock_);
@@ -79,7 +96,7 @@ class BasicDesktopCapturer : public webrtc::VideoCaptureModule,
   virtual bool SetCaptureWindow(int window_id) { return false; }
 
  public:
-  rtc::VideoSinkInterface<webrtc::VideoFrame>* data_callback_;
+  webrtc::VideoSinkInterface<webrtc::VideoFrame>* data_callback_;
   webrtc::Mutex datacb_lock_;
 };
 // Capturer for capturing from local screen. Currently it uses
@@ -117,7 +134,7 @@ class BasicScreenCapturer : public BasicDesktopCapturer {
   int width_;
   int height_;
   uint32_t frame_buffer_capacity_;
-  rtc::scoped_refptr<webrtc::I420Buffer>
+  webrtc::scoped_refptr<webrtc::I420Buffer>
       frame_buffer_;  // Reuseable buffer for video frames.
   std::unique_ptr<webrtc::DesktopCapturer> screen_capturer_;
   webrtc::DesktopCaptureOptions screen_capture_options_;
@@ -173,9 +190,9 @@ class BasicWindowCapturer : public BasicDesktopCapturer {
   int width_;
   int height_;
   uint32_t frame_buffer_capacity_;
-  rtc::scoped_refptr<webrtc::I420Buffer>
+  webrtc::scoped_refptr<webrtc::I420Buffer>
       frame_buffer_;  // Reuseable buffer for video frames.
-  rtc::PlatformThread capture_thread_;
+  webrtc::PlatformThread capture_thread_;
   std::unique_ptr<owt::base::ScreenCaptureThread>
       worker_thread_;  // Set in Start(), unset in Stop();
   std::unique_ptr<webrtc::DesktopCapturer> window_capturer_;

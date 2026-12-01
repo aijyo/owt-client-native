@@ -12,6 +12,7 @@
 #include <d3d11.h>
 
 #include "webrtc/api/video_codecs/sdp_video_format.h"
+#include "api/environment/environment.h"
 #include "webrtc/api/video/video_codec_type.h"
 #include "webrtc/api/video_codecs/video_decoder.h"
 #include "webrtc/api/video_codecs/video_decoder_factory.h"
@@ -30,7 +31,8 @@ class ExternalVideoDecoderFactory : public webrtc::VideoDecoderFactory {
   // VideoDecoderFactory implementation
   std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override;
 
-  std::unique_ptr<webrtc::VideoDecoder> CreateVideoDecoder(
+  std::unique_ptr<webrtc::VideoDecoder> Create(
+      const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override;
  private:
   std::vector<webrtc::VideoCodecType> supported_codec_types_;

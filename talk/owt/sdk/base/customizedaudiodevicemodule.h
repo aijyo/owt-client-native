@@ -11,6 +11,7 @@
 #include "webrtc/modules/audio_device/include/audio_device.h"
 #include "webrtc/rtc_base/synchronization/mutex.h"
 #include "talk/owt/sdk/include/cpp/owt/base/framegeneratorinterface.h"
+#include "api/environment/environment.h"
 
 namespace owt {
 namespace base {
@@ -25,7 +26,7 @@ class CustomizedAudioDeviceModule : public webrtc::AudioDeviceModule {
   CustomizedAudioDeviceModule();
   virtual ~CustomizedAudioDeviceModule();
   // Factory methods (resource allocation/deallocation)
-  static rtc::scoped_refptr<AudioDeviceModule> Create(
+  static webrtc::scoped_refptr<AudioDeviceModule> Create(
       std::unique_ptr<AudioFrameGeneratorInterface> frame_generator);
   // Retrieve the currently utilized audio layer
   int32_t ActiveAudioLayer(AudioLayer* audioLayer) const override;
@@ -118,13 +119,16 @@ class CustomizedAudioDeviceModule : public webrtc::AudioDeviceModule {
   webrtc::Mutex _critSect;
   webrtc::Mutex _critSectEventCb;
   webrtc::Mutex _critSectAudioCb;
+  // M151: AudioDeviceBuffer takes a const Environment&. Declared before
+  // the buffer so it is constructed first.
+  webrtc::Environment env_;
   std::unique_ptr<webrtc::TaskQueueFactory> task_queue_factory_;
   AudioDeviceGeneric* _ptrAudioDevice;
   AudioDeviceBuffer* _ptrAudioDeviceBuffer;
   int64_t _lastProcessTime;
   bool _initialized;
   // Default internal adm for playout.
-  rtc::scoped_refptr<webrtc::AudioDeviceModule> _outputAdm;
+  webrtc::scoped_refptr<webrtc::AudioDeviceModule> _outputAdm;
 };
 }
 }

@@ -80,7 +80,7 @@ CameraVideoCapturer::CameraVideoCapturer(RTCVideoCapturer* capturer,
   RTC_DCHECK(capturer_);
   RTC_DCHECK(source_);
 }
-rtc::scoped_refptr<webrtc::VideoTrackSourceInterface>
+webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface>
 CameraVideoCapturer::source() {
   return [source_ nativeVideoSource];
 }

@@ -10,7 +10,7 @@
 //#include "webrtc/typedefs.h"
 #include "rtc_base/logging.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 

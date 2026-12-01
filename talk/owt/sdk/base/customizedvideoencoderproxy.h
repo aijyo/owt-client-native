@@ -7,6 +7,8 @@
 #include "webrtc/api/video_codecs/video_encoder.h"
 #include "webrtc/media/base/codec.h"
 #include "talk/owt/sdk/include/cpp/owt/base/videoencoderinterface.h"
+// M151: GofInfoVP9 no longer arrives transitively.
+#include "modules/video_coding/codecs/vp9/include/vp9_globals.h"
 
 namespace owt {
 namespace base {

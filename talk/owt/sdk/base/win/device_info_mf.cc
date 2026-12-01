@@ -6,6 +6,10 @@
 
 #include <atlbase.h>
 #include <atlcom.h>
+// The ATL headers pull in shlwapi.h, which does #define StrCat StrCatW when
+// UNICODE is defined. That macro then mangles absl::StrCat inside
+// webrtc/rtc_base/logging.h ("no member named StrCatW in namespace absl").
+#undef StrCat
 #include <system_error>
 #include "absl/strings/match.h"
 #include "webrtc/api/scoped_refptr.h"

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "absl/strings/match.h"
+#include "api/environment/environment.h"
 #include "media/base/codec.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "modules/video_coding/codecs/vp8/include/vp8.h"
@@ -21,9 +22,9 @@ CustomizedVideoDecoderFactory::CustomizedVideoDecoderFactory(
 
 CustomizedVideoDecoderFactory::~CustomizedVideoDecoderFactory() {}
 
-std::unique_ptr<webrtc::VideoDecoder>
-CustomizedVideoDecoderFactory::CreateVideoDecoder(
-    const webrtc::SdpVideoFormat& format) {
+std::unique_ptr<webrtc::VideoDecoder> CustomizedVideoDecoderFactory::Create(
+      const webrtc::Environment& env,
+      const webrtc::SdpVideoFormat& format) {
   VideoCodecType type = owt::base::CodecUtils::ConvertSdpFormatToCodecType(format);
   if (type != kVideoCodecGeneric) {
     return CustomizedVideoDecoderProxy::Create(type, external_decoder_->Copy());
@@ -33,8 +34,8 @@ CustomizedVideoDecoderFactory::CreateVideoDecoder(
 
  std::vector<SdpVideoFormat>CustomizedVideoDecoderFactory::GetSupportedFormats() const {
   std::vector<SdpVideoFormat> supported_codecs;
-  supported_codecs.push_back(SdpVideoFormat(cricket::kVp8CodecName));
-  supported_codecs.push_back(SdpVideoFormat(cricket::kAv1CodecName));
+  supported_codecs.push_back(SdpVideoFormat(webrtc::kVp8CodecName));
+  supported_codecs.push_back(SdpVideoFormat(webrtc::kAv1CodecName));
   for (const webrtc::SdpVideoFormat& format : webrtc::SupportedVP9Codecs())
     supported_codecs.push_back(format);
   for (const webrtc::SdpVideoFormat& format : owt::base::CodecUtils::SupportedH264Codecs())

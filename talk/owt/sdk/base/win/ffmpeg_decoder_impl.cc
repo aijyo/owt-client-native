@@ -9,9 +9,8 @@
 #include <memory>
 
 extern "C" {
-#include "third_party/ffmpeg/libavcodec/avcodec.h"
-#include "third_party/ffmpeg/libavformat/avformat.h"
-#include "third_party/ffmpeg/libavutil/imgutils.h"
+#include <libavcodec/avcodec.h>
+#include <libavutil/imgutils.h>
 }  // extern "C"
 
 #include "api/scoped_refptr.h"
@@ -96,9 +95,9 @@ int FFMpegDecoderImpl::AVGetBuffer2(AVCodecContext* context,
 
   // The video frame is stored in `frame_buffer`. `av_frame` is FFmpeg's version
   // of a video frame and will be set up to reference `frame_buffer`'s data.
-  rtc::scoped_refptr<webrtc::PlanarYuvBuffer> frame_buffer;
-  rtc::scoped_refptr<webrtc::I444Buffer> i444_buffer;
-  rtc::scoped_refptr<webrtc::I420Buffer> i420_buffer;
+  webrtc::scoped_refptr<webrtc::PlanarYuvBuffer> frame_buffer;
+  webrtc::scoped_refptr<webrtc::I444Buffer> i444_buffer;
+  webrtc::scoped_refptr<webrtc::I420Buffer> i420_buffer;
 
   // TODO:We only support 8bpp formats. If 10b/12b-444 is going to be supported,
   // will need to update this.
@@ -147,7 +146,9 @@ int FFMpegDecoderImpl::AVGetBuffer2(AVCodecContext* context,
   int total_size = y_size + 2 * uv_size;
 
   av_frame->format = context->pix_fmt;
-  av_frame->reordered_opaque = context->reordered_opaque;
+  // FFmpeg 62 removed AVCodecContext/AVFrame::reordered_opaque. The timestamp
+  // round-trip it served now rides on AVPacket::pts -> AVFrame::pts, which
+  // libavcodec propagates itself, so there is nothing to copy across here.
 
   // Create a VideoFrame object, to keep a reference to the buffer.
   av_frame->buf[0] = av_buffer_create(
@@ -245,7 +246,7 @@ bool FFMpegDecoderImpl::Configure(
 
   av_frame_.reset(av_frame_alloc());
 
-  if (absl::optional<int> buffer_pool_size = settings.buffer_pool_size()) {
+  if (std::optional<int> buffer_pool_size = settings.buffer_pool_size()) {
     if (!ffmpeg_buffer_pool_.Resize(*buffer_pool_size)) {
       return false;
     }
@@ -384,7 +385,9 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
   }
   packet->size = static_cast<int>(input_image.size());
   int64_t frame_timestamp_us = input_image.ntp_time_ms_ * 1000;  // ms -> μs
-  av_context_->reordered_opaque = frame_timestamp_us;
+  // FFmpeg 62: reordered_opaque is gone. pts carries the value instead and
+  // libavcodec propagates packet pts through to the decoded frame.
+  packet->pts = frame_timestamp_us;
 
   int result = avcodec_send_packet(av_context_.get(), packet.get());
 
@@ -403,17 +406,17 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
 
   // We don't expect reordering. Decoded frame timestamp should match
   // the input one.
-  RTC_DCHECK_EQ(av_frame_->reordered_opaque, frame_timestamp_us);
+  RTC_DCHECK_EQ(av_frame_->pts, frame_timestamp_us);
 
   // Maybe it is possible to get QP directly from FFmpeg.
   h265_bitstream_parser_.ParseBitstream(input_image);
-  absl::optional<int> qp = h265_bitstream_parser_.GetLastSliceQp();
+  std::optional<int> qp = h265_bitstream_parser_.GetLastSliceQp();
 
   // Obtain the `video_frame` containing the decoded image.
   webrtc::VideoFrame* input_frame =
       static_cast<webrtc::VideoFrame*>(av_buffer_get_opaque(av_frame_->buf[0]));
   RTC_DCHECK(input_frame);
-  rtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer =
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer =
       input_frame->video_frame_buffer();
 
   // Instantiate Planar YUV buffer according to video frame buffer type
@@ -525,19 +528,24 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
   surface_handle_->cursor_data_size = 0;
   surface_handle_->decode_start = decode_start_time;
   surface_handle_->decode_end = clock_->CurrentTime().ms_or(0);
-  surface_handle_->start_duration =
-            input_image.bwe_stats_.start_duration_;
-  surface_handle_->last_duration = input_image.bwe_stats_.last_duration_;
-  surface_handle_->packet_loss = input_image.bwe_stats_.packets_lost_;
+  // EncodedImage::bwe_stats_ was an owt-deps-webrtc fork addition carrying
+  // Cloud-gaming latency telemetry. Vanilla M151 has no such
+  // field, and that feature set was intentionally excluded from this port, so
+  // there is no source for these three values. Zeroed rather than removed so
+  // the missing telemetry stays visible to whoever re-adds GPRA.
+  surface_handle_->start_duration = 0;
+  surface_handle_->last_duration = 0;
+  surface_handle_->packet_loss = 0;
   surface_handle_->frame_size = input_image.size();
-  rtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-            rtc::make_ref_counted<owt::base::NativeHandleBuffer>(
+  webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
+            webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
                 (void*)surface_handle_.get(), av_frame_->width, av_frame_->height);
-  webrtc::VideoFrame decoded_frame(buffer, input_image.Timestamp(), 0,
+  webrtc::VideoFrame decoded_frame(buffer, input_image.RtpTimestamp(), 0,
           webrtc::kVideoRotation_0);
   decoded_frame.set_ntp_time_ms(input_image.ntp_time_ms_);
-  decoded_frame.set_timestamp(input_image.Timestamp());
-  decoded_image_callback_->Decoded(decoded_frame, absl::nullopt, qp);
+  // M151 renamed VideoFrame::set_timestamp -> set_rtp_timestamp.
+  decoded_frame.set_rtp_timestamp(input_image.RtpTimestamp());
+  decoded_image_callback_->Decoded(decoded_frame, std::nullopt, qp);
 
   // Stop referencing it, possibly freeing `input_frame`.
   av_frame_unref(av_frame_.get());

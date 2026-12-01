@@ -1,6 +1,15 @@
-This folder contains modifications for untracked files. Please apply these
-patches before building. `gclient runhooks` will do it for you automatically.
-- `git am` 0001-Use-OpenSSL-for-usrsctp.patch to third_party.
-- `git am` 0002-Use-OpenSSL-for-libsrtp.patch to third_party/libsrtp.
-- `git am` 0003-Start-iOS-simulator-before-running-tests.patch to src/testing.
-- Apply vp8_1080p_encoding.patch to third_party/libvpx/source/libvpx.
+# Dependency patches
+
+The M151 Windows build uses `m151/webrtc-gn.patch` to embed WebRTC under
+`third_party/webrtc`. It adjusts GN labels, include paths, visibility and the
+JSON helper used by the OWT clients. `m151/webrtc-landmines.patch` locates the
+Chromium build utilities in the enclosing source tree during `gclient sync`.
+`m151/webrtc-gn-logs.patch` skips the standalone Siso log in embedded Ninja
+builds and assigns the log to the default toolchain when needed.
+
+The Windows bootstrap calls `python scripts/prepare_dev.py --before-sync`
+before invoking gclient so it can update the detached dependency checkout.
+The first hook in `DEPS` reapplies the patches. Use
+`python scripts/prepare_dev.py --check` to verify an existing checkout. The
+patches apply to the WebRTC commit pinned in `DEPS`.
+The numbered patches in this directory belong to the earlier SDK build.

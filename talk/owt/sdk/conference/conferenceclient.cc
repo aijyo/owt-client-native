@@ -13,14 +13,14 @@
 #include "talk/owt/sdk/include/cpp/owt/base/stream.h"
 #include "talk/owt/sdk/include/cpp/owt/conference/remotemixedstream.h"
 #include "talk/owt/sdk/include/cpp/owt/base/globalconfiguration.h"
-#include "webrtc/api/stats_types.h"
+#include "webrtc/api/legacy_stats_types.h"
 #include "webrtc/api/task_queue/default_task_queue_factory.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/rtc_base/strings/json.h"
-#include "webrtc/rtc_base/task_queue.h"
-#include "webrtc/rtc_base/third_party/base64/base64.h"
+#include "api/task_queue/task_queue_base.h"
+#include "rtc_base/base64.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace conference {
 static const std::unordered_map<std::string, AudioSourceInfo>
@@ -180,10 +180,8 @@ ConferenceClient::ConferenceClient(
       signaling_channel_(new ConferenceSocketSignalingChannel()),
       signaling_channel_connected_(false) {
   auto task_queue_factory_ = webrtc::CreateDefaultTaskQueueFactory();
-  event_queue_ =
-      std::make_unique<rtc::TaskQueue>(task_queue_factory_->CreateTaskQueue(
-          "ConferenceClientEventQueue",
-          webrtc::TaskQueueFactory::Priority::NORMAL));
+  event_queue_ = task_queue_factory_->CreateTaskQueue(
+      "ConferenceClientEventQueue", webrtc::TaskQueueFactory::Priority::NORMAL);
   signaling_channel_->AddObserver(*this);
 #ifdef OWT_ENABLE_QUIC
   // Quic transport client will be created when we join the meeting.
@@ -283,8 +281,7 @@ bool ConferenceClient::ParseWebTransportToken() {
   }
 
   std::string base64_decoded("");
-  if (!rtc::Base64::Decode(webtransport_token_, rtc::Base64::DO_STRICT,
-                           &base64_decoded, nullptr)) {
+  if (!StringUtils::Base64Decode(webtransport_token_, &base64_decoded)) {
     RTC_LOG(LS_ERROR) << "Failed to decode token for webTransportId";
     return false;
   }
@@ -294,7 +291,7 @@ bool ConferenceClient::ParseWebTransportToken() {
     RTC_LOG(LS_ERROR) << "Parsing token body failed.";
     return false;
   }
-  bool res = rtc::GetStringFromJsonObject(json_token, "transportId",
+  bool res = webrtc::GetStringFromJsonObject(json_token, "transportId",
                                           &webtransport_id_);
   if (!res) {
     RTC_LOG(LS_ERROR) << "Failed to get transportId from webTransportToken";
@@ -311,8 +308,7 @@ void ConferenceClient::InitializeQuicClientIfSupported(const std::string& token_
   }
 
   std::string base64_decoded("");
-  if (!rtc::Base64::Decode(token_base64, rtc::Base64::DO_STRICT, &base64_decoded,
-                           nullptr)) {
+  if (!StringUtils::Base64Decode(token_base64, &base64_decoded)) {
     RTC_LOG(LS_ERROR)
         << "Failed to decoded token for extracting webTransportUrl.";
     return;
@@ -324,7 +320,7 @@ void ConferenceClient::InitializeQuicClientIfSupported(const std::string& token_
     return;
   }
   std::string webtransport_url("");
-  bool res = rtc::GetStringFromJsonObject(json_token, "webTransportUrl", &webtransport_url);
+  bool res = webrtc::GetStringFromJsonObject(json_token, "webTransportUrl", &webtransport_url);
   if (!res) {
     RTC_LOG(LS_INFO) << "Server does not support WebTransport or does not provide the URL for QUIC";
     return;
@@ -381,7 +377,7 @@ void ConferenceClient::Join(
   if (!StringUtils::IsBase64EncodedString(token)) {
     RTC_LOG(LS_WARNING) << "Passing token with Base64 decoded is deprecated, "
                            "please pass it without modification.";
-    token_base64 = rtc::Base64::Encode(token);
+    token_base64 = webrtc::Base64Encode(token);
   }
 
   signaling_channel_->Connect(

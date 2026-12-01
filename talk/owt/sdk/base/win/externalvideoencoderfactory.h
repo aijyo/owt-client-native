@@ -7,6 +7,7 @@
 
 #include <vector>
 #include "webrtc/api/video/video_codec_type.h"
+#include "api/environment/environment.h"
 #include "webrtc/api/video_codecs/video_encoder.h"
 #include "webrtc/api/video_codecs/sdp_video_format.h"
 #include "webrtc/api/video_codecs/video_encoder_factory.h"
@@ -19,7 +20,8 @@ class ExternalVideoEncoderFactory : public webrtc::VideoEncoderFactory {
  public:
   ExternalVideoEncoderFactory();
   ~ExternalVideoEncoderFactory() {}
-  std::unique_ptr<webrtc::VideoEncoder> CreateVideoEncoder(
+  std::unique_ptr<webrtc::VideoEncoder> Create(
+      const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override;
 
   std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override;

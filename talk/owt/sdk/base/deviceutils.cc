@@ -4,11 +4,12 @@
 
 #include "webrtc/api/video/video_source_interface.h"
 #include "webrtc/modules/video_capture/video_capture_factory.h"
-#include "webrtc/rtc_base/arraysize.h"
+// M151: rtc_base/arraysize.h was removed; std::size is the replacement.
+#include <iterator>
 #include "webrtc/rtc_base/logging.h"
 #include "talk/owt/sdk/include/cpp/owt/base/deviceutils.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 std::vector<std::string> DeviceUtils::VideoCapturerIds() {
@@ -79,8 +80,8 @@ std::vector<Resolution> DeviceUtils::VideoCapturerSupportedResolutions(
       bool found = false;
       for (int index = 0; index < num_cams; ++index) {
         char vcm_name[256] = "";
-        if (info->GetDeviceName(index, vcm_name, arraysize(vcm_name), vcm_id,
-                                arraysize(vcm_id)) != -1) {
+        if (info->GetDeviceName(index, vcm_name, std::size(vcm_name), vcm_id,
+                                std::size(vcm_id)) != -1) {
           if (id == reinterpret_cast<char*>(vcm_name)) {
             found = true;
             break;
@@ -131,8 +132,8 @@ DeviceUtils::VideoCapturerSupportedCapabilities(
       bool found = false;
       for (int index = 0; index < num_cams; ++index) {
         char vcm_name[256] = "";
-        if (info->GetDeviceName(index, vcm_name, arraysize(vcm_name), vcm_id,
-                                arraysize(vcm_id)) != -1) {
+        if (info->GetDeviceName(index, vcm_name, std::size(vcm_name), vcm_id,
+                                std::size(vcm_id)) != -1) {
           if (id == reinterpret_cast<char*>(vcm_name)) {
             found = true;
             break;

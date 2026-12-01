@@ -7,7 +7,7 @@
 #include "talk/owt/sdk/base/vcmcapturer.h"
 #include "webrtc/api/video/video_source_interface.h"
 #include "webrtc/modules/video_capture/video_capture_factory.h"
-#include "webrtc/rtc_base/helpers.h"
+#include "rtc_base/crypto_random.h"
 #include "webrtc/sdk/media_constraints.h"
 
 #include "talk/owt/sdk/base/customizedframescapturer.h"
@@ -35,13 +35,13 @@
 #include "talk/owt/sdk/include/cpp/owt/base/deviceutils.h"
 #include "talk/owt/sdk/include/cpp/owt/base/stream.h"
 
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace base {
 
 class CapturerTrackSource : public webrtc::VideoTrackSource {
  public:
-  static rtc::scoped_refptr<CapturerTrackSource> Create(
+  static webrtc::scoped_refptr<CapturerTrackSource> Create(
       const size_t width,
       const size_t height,
       const size_t fps,
@@ -57,7 +57,7 @@ class CapturerTrackSource : public webrtc::VideoTrackSource {
       capturer = absl::WrapUnique(owt::base::VcmCapturer::Create(
           width, height, fps, capture_device_idx));
       if (capturer) {
-        return rtc::make_ref_counted<CapturerTrackSource>(std::move(capturer));
+        return webrtc::make_ref_counted<CapturerTrackSource>(std::move(capturer));
       }
     }
 
@@ -69,7 +69,7 @@ class CapturerTrackSource : public webrtc::VideoTrackSource {
       : VideoTrackSource(/*remote=*/false), capturer_(std::move(capturer)) {}
 
  private:
-  rtc::VideoSourceInterface<webrtc::VideoFrame>* source() override {
+  webrtc::VideoSourceInterface<webrtc::VideoFrame>* source() override {
     return capturer_.get();
   }
   std::unique_ptr<owt::base::VcmCapturer> capturer_;
@@ -230,7 +230,7 @@ void Stream::AttachVideoRenderer(VideoRendererVaInterface& renderer) {
   WebrtcVideoRendererVaImpl* old_renderer =
       va_renderer_impl_ ? va_renderer_impl_ : nullptr;
   va_renderer_impl_ = new WebrtcVideoRendererVaImpl(renderer);
-  video_tracks[0]->AddOrUpdateSink(va_renderer_impl_, rtc::VideoSinkWants());
+  video_tracks[0]->AddOrUpdateSink(va_renderer_impl_, webrtc::VideoSinkWants());
   if (old_renderer)
     delete old_renderer;
   RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
@@ -257,7 +257,7 @@ void Stream::AttachVideoRenderer(VideoRenderWindow& render_window) {
       d3d11_renderer_impl_ ? d3d11_renderer_impl_ : nullptr;
   d3d11_renderer_impl_ =
       new WebrtcVideoRendererD3D11Impl(render_window.GetWindowHandle());
-  video_tracks[0]->AddOrUpdateSink(d3d11_renderer_impl_, rtc::VideoSinkWants());
+  video_tracks[0]->AddOrUpdateSink(d3d11_renderer_impl_, webrtc::VideoSinkWants());
   if (old_renderer)
     delete old_renderer;
   RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
@@ -282,7 +282,7 @@ void Stream::AttachVideoRenderer(VideoRendererInterface& renderer) {
   WebrtcVideoRendererImpl* old_renderer =
       renderer_impl_ ? renderer_impl_ : nullptr;
   renderer_impl_ = new WebrtcVideoRendererImpl(renderer);
-  video_tracks[0]->AddOrUpdateSink(renderer_impl_, rtc::VideoSinkWants());
+  video_tracks[0]->AddOrUpdateSink(renderer_impl_, webrtc::VideoSinkWants());
   if (old_renderer)
     delete old_renderer;
   RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
@@ -495,13 +495,13 @@ LocalStream::LocalStream(const LocalCameraStreamParameters& parameters,
   }
   PeerConnectionDependencyFactory* pcd_factory =
       PeerConnectionDependencyFactory::Get();
-  std::string media_stream_id("MediaStream-" + rtc::CreateRandomUuid());
+  std::string media_stream_id("MediaStream-" + webrtc::CreateRandomUuid());
   Id(media_stream_id);
   scoped_refptr<MediaStreamInterface> stream =
       pcd_factory->CreateLocalMediaStream(media_stream_id);
   // Create audio track
   if (parameters.AudioEnabled()) {
-    std::string audio_track_id(rtc::CreateRandomUuid());
+    std::string audio_track_id(webrtc::CreateRandomUuid());
     scoped_refptr<AudioTrackInterface> audio_track =
         pcd_factory->CreateLocalAudioTrack("AudioTrack-" + audio_track_id);
     stream->AddTrack(audio_track);
@@ -509,7 +509,7 @@ LocalStream::LocalStream(const LocalCameraStreamParameters& parameters,
   // Create video track.
   if (parameters.VideoEnabled()) {
 #if !defined(WEBRTC_IOS)
-    rtc::scoped_refptr<webrtc::VideoCaptureModule> capturer(nullptr);
+    webrtc::scoped_refptr<webrtc::VideoCaptureModule> capturer(nullptr);
 
     // Check supported resolution
     auto supported_resolution =
@@ -526,7 +526,7 @@ LocalStream::LocalStream(const LocalCameraStreamParameters& parameters,
       error_code = static_cast<int>(ExceptionType::kLocalNotSupported);
       return;
     }
-    rtc::scoped_refptr<CapturerTrackSource> source =
+    webrtc::scoped_refptr<CapturerTrackSource> source =
         CapturerTrackSource::Create(
             parameters.ResolutionWidth(), parameters.ResolutionHeight(),
             parameters.Fps(),
@@ -547,7 +547,7 @@ LocalStream::LocalStream(const LocalCameraStreamParameters& parameters,
       error_code = static_cast<int>(ExceptionType::kLocalNotSupported);
       return;
     }
-    std::string video_track_id("VideoTrack-" + rtc::CreateRandomUuid());
+    std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
     scoped_refptr<VideoTrackInterface> video_track =
         pcd_factory->CreateLocalVideoTrack(video_track_id, source.get());
     if (!video_track) {
@@ -570,18 +570,18 @@ LocalStream::LocalStream(const bool is_audio_enabled,
   RTC_CHECK(video_source);
   PeerConnectionDependencyFactory* pcd_factory =
       PeerConnectionDependencyFactory::Get();
-  std::string media_stream_id("MediaStream-" + rtc::CreateRandomUuid());
+  std::string media_stream_id("MediaStream-" + webrtc::CreateRandomUuid());
   Id(media_stream_id);
   scoped_refptr<MediaStreamInterface> stream =
       pcd_factory->CreateLocalMediaStream(media_stream_id);
   // Create audio track
   if (is_audio_enabled) {
-    std::string audio_track_id(rtc::CreateRandomUuid());
+    std::string audio_track_id(webrtc::CreateRandomUuid());
     scoped_refptr<AudioTrackInterface> audio_track =
         pcd_factory->CreateLocalAudioTrack("AudioTrack-" + audio_track_id);
     stream->AddTrack(audio_track);
   }
-  std::string video_track_id("VideoTrack-" + rtc::CreateRandomUuid());
+  std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
   scoped_refptr<VideoTrackInterface> video_track =
       pcd_factory->CreateLocalVideoTrack(video_track_id, video_source);
   stream->AddTrack(video_track);
@@ -605,23 +605,23 @@ LocalStream::LocalStream(
   }
   PeerConnectionDependencyFactory* factory =
       PeerConnectionDependencyFactory::Get();
-  std::string media_stream_id("MediaStream-" + rtc::CreateRandomUuid());
+  std::string media_stream_id("MediaStream-" + webrtc::CreateRandomUuid());
   Id(media_stream_id);
   scoped_refptr<MediaStreamInterface> stream =
       factory->CreateLocalMediaStream(media_stream_id);
   std::unique_ptr<BasicDesktopCapturer> capturer(nullptr);
   if (parameters->VideoEnabled()) {
-    rtc::scoped_refptr<LocalDesktopCaptureTrackSource> video_device =
+    webrtc::scoped_refptr<LocalDesktopCaptureTrackSource> video_device =
         LocalDesktopCaptureTrackSource::Create(parameters, std::move(observer));
     if (video_device) {
-      std::string video_track_id("VideoTrack-" + rtc::CreateRandomUuid());
-      rtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
+      std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
+      webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
           factory->CreateLocalVideoTrack(video_track_id, video_device.get());
       stream->AddTrack(video_track);
     }
   }
   if (parameters->AudioEnabled()) {
-    std::string audio_track_id("AudioTrack-" + rtc::CreateRandomUuid());
+    std::string audio_track_id("AudioTrack-" + webrtc::CreateRandomUuid());
     scoped_refptr<AudioTrackInterface> audio_track =
         factory->CreateLocalAudioTrack(audio_track_id);
     stream->AddTrack(audio_track);
@@ -642,24 +642,24 @@ LocalStream::LocalStream(
   }
   PeerConnectionDependencyFactory* pcd_factory =
       PeerConnectionDependencyFactory::Get();
-  std::string media_stream_id("MediaStream-" + rtc::CreateRandomUuid());
+  std::string media_stream_id("MediaStream-" + webrtc::CreateRandomUuid());
   Id(media_stream_id);
   scoped_refptr<MediaStreamInterface> stream =
       pcd_factory->CreateLocalMediaStream(media_stream_id);
   std::unique_ptr<CustomizedFramesCapturer> capturer(nullptr);
   if (parameters->VideoEnabled()) {
-    rtc::scoped_refptr<LocalRawCaptureTrackSource> video_device =
+    webrtc::scoped_refptr<LocalRawCaptureTrackSource> video_device =
         LocalRawCaptureTrackSource::Create(parameters, std::move(framer));
     if (video_device) {
-      std::string video_track_id("VideoTrack-" + rtc::CreateRandomUuid());
-      rtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
+      std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
+      webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
           pcd_factory->CreateLocalVideoTrack(video_track_id,
                                              video_device.get());
       stream->AddTrack(video_track);
     }
   }
   if (parameters->AudioEnabled()) {
-    std::string audio_track_id("AudioTrack-" + rtc::CreateRandomUuid());
+    std::string audio_track_id("AudioTrack-" + webrtc::CreateRandomUuid());
     scoped_refptr<AudioTrackInterface> audio_track =
         pcd_factory->CreateLocalAudioTrack(audio_track_id);
     stream->AddTrack(audio_track);
@@ -675,25 +675,25 @@ LocalStream::LocalStream(
   }
   PeerConnectionDependencyFactory* pcd_factory =
       PeerConnectionDependencyFactory::Get();
-  std::string media_stream_id("MediaStream-" + rtc::CreateRandomUuid());
+  std::string media_stream_id("MediaStream-" + webrtc::CreateRandomUuid());
   Id(media_stream_id);
   scoped_refptr<MediaStreamInterface> stream =
       pcd_factory->CreateLocalMediaStream(media_stream_id);
   std::unique_ptr<CustomizedFramesCapturer> capturer(nullptr);
   if (parameters->VideoEnabled()) {
     encoded_ = true;
-    rtc::scoped_refptr<LocalEncodedCaptureTrackSource> video_device =
+    webrtc::scoped_refptr<LocalEncodedCaptureTrackSource> video_device =
         LocalEncodedCaptureTrackSource::Create(parameters, encoder);
     if (video_device) {
-      std::string video_track_id("VideoTrack-" + rtc::CreateRandomUuid());
-      rtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
+      std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
+      webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
           pcd_factory->CreateLocalVideoTrack(video_track_id,
                                              video_device.get());
       stream->AddTrack(video_track);
     }
   }
   if (parameters->AudioEnabled()) {
-    std::string audio_track_id("AudioTrack-" + rtc::CreateRandomUuid());
+    std::string audio_track_id("AudioTrack-" + webrtc::CreateRandomUuid());
     scoped_refptr<AudioTrackInterface> audio_track =
         pcd_factory->CreateLocalAudioTrack(audio_track_id);
     stream->AddTrack(audio_track);

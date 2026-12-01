@@ -4,7 +4,9 @@
 #include <future>
 #include <thread>
 #include <vector>
-#include "webrtc/rtc_base/task_queue.h"
+// M151: rtc_base/task_queue.h and the rtc::TaskQueue wrapper are gone.
+#include "api/task_queue/task_queue_base.h"
+#include "api/task_queue/task_queue_factory.h"
 #ifndef OWT_BASE_EVENTTRIGGER_H_
 #define OWT_BASE_EVENTTRIGGER_H_
 namespace owt {
@@ -17,7 +19,7 @@ class EventTrigger final {
  public:
   template <typename O, typename A, typename F>
   static void OnEvent0(std::vector<O, A> const& observers,
-                       std::shared_ptr<rtc::TaskQueue> queue,
+                       std::shared_ptr<webrtc::TaskQueueBase> queue,
                        F func) {
     for (auto it = observers.begin(); it != observers.end(); ++it) {
       auto f = std::bind(func, *it);
@@ -26,7 +28,7 @@ class EventTrigger final {
   }
   template <typename O, typename A, typename F, typename T1>
   static void OnEvent1(std::vector<O, A> const& observers,
-                       std::shared_ptr<rtc::TaskQueue> queue,
+                       std::shared_ptr<webrtc::TaskQueueBase> queue,
                        F func,
                        T1 arg1) {
     for (auto it = observers.begin(); it != observers.end(); ++it) {
@@ -36,7 +38,7 @@ class EventTrigger final {
   }
   template <typename O, typename A, typename F, typename T1, typename T2>
   static void OnEvent2(std::vector<O, A> const& observers,
-                       std::shared_ptr<rtc::TaskQueue> queue,
+                       std::shared_ptr<webrtc::TaskQueueBase> queue,
                        F func,
                        T1 arg1,
                        T2 arg2) {

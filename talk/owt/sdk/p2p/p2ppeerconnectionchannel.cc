@@ -10,8 +10,7 @@
 #include "talk/owt/sdk/p2p/p2ppeerconnectionchannel.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/api/task_queue/default_task_queue_factory.h"
-#include "webrtc/system_wrappers/include/field_trial.h"
-using namespace rtc;
+using namespace webrtc;
 namespace owt {
 namespace p2p {
 using std::string;
@@ -83,7 +82,7 @@ P2PPeerConnectionChannel::P2PPeerConnectionChannel(
     const std::string& local_id,
     const std::string& remote_id,
     P2PSignalingSenderInterface* sender,
-    std::shared_ptr<rtc::TaskQueue> event_queue)
+    std::shared_ptr<webrtc::TaskQueueBase> event_queue)
     : PeerConnectionChannel(configuration),
       signaling_sender_(sender),
       local_id_(local_id),
@@ -113,8 +112,8 @@ P2PPeerConnectionChannel::P2PPeerConnectionChannel(
   } else {
     auto task_queue_factory_ = webrtc::CreateDefaultTaskQueueFactory();
     event_queue_ =
-        std::make_unique<rtc::TaskQueue>(task_queue_factory_->CreateTaskQueue(
-            "P2PClientEventQueue", webrtc::TaskQueueFactory::Priority::NORMAL));
+        task_queue_factory_->CreateTaskQueue(
+            "P2PClientEventQueue", webrtc::TaskQueueFactory::Priority::NORMAL);
   }
 }
 P2PPeerConnectionChannel::P2PPeerConnectionChannel(
@@ -242,7 +241,7 @@ void P2PPeerConnectionChannel::Send(
   int message_id = message_seq_num_++;
   content[kTextMessageIdKey] = std::to_string(message_id);
   content[kTextMessageDataKey] = message;
-  std::string data = rtc::JsonValueToString(content);
+  std::string data = webrtc::JsonValueToString(content);
   if (is_reliable) {
     if (data_channel_ != nullptr &&
         data_channel_->state() ==
@@ -319,7 +318,12 @@ void P2PPeerConnectionChannel::CreateOffer() {
           std::bind(
               &P2PPeerConnectionChannel::OnCreateSessionDescriptionFailure,
               this, std::placeholders::_1));
-  bool rtp_no_mux = webrtc::field_trial::IsEnabled("OWT-IceUnbundle");
+  // M151: "OWT-IceUnbundle" was read here but never set by OWT -- nothing
+  // ever added it to the field trial string, so it always evaluated false.
+  // The global field_trial API is gone; preserving the existing behaviour
+  // rather than silently enabling the feature. If disabling BUNDLE is
+  // actually wanted, add a GlobalConfiguration flag for it.
+  bool rtp_no_mux = false;
   auto offer_answer_options =
       webrtc::PeerConnectionInterface::RTCOfferAnswerOptions();
   offer_answer_options.use_rtp_mux = !rtp_no_mux;
@@ -335,7 +339,12 @@ void P2PPeerConnectionChannel::CreateAnswer() {
           std::bind(
               &P2PPeerConnectionChannel::OnCreateSessionDescriptionFailure,
               this, std::placeholders::_1));
-  bool rtp_no_mux = webrtc::field_trial::IsEnabled("OWT-IceUnbundle");
+  // M151: "OWT-IceUnbundle" was read here but never set by OWT -- nothing
+  // ever added it to the field trial string, so it always evaluated false.
+  // The global field_trial API is gone; preserving the existing behaviour
+  // rather than silently enabling the feature. If disabling BUNDLE is
+  // actually wanted, add a GlobalConfiguration flag for it.
+  bool rtp_no_mux = false;
   auto offer_answer_options =
       webrtc::PeerConnectionInterface::RTCOfferAnswerOptions();
   offer_answer_options.use_rtp_mux = !rtp_no_mux;
@@ -347,7 +356,7 @@ void P2PPeerConnectionChannel::SendSignalingMessage(
     std::function<void(std::unique_ptr<Exception>)> on_failure) {
   if (!signaling_sender_)
     return;
-  std::string json_string = rtc::JsonValueToString(data);
+  std::string json_string = webrtc::JsonValueToString(data);
   signaling_sender_->SendSignalingMessage(
       json_string, remote_id_, on_success,
       [=](std::unique_ptr<Exception> exception) {
@@ -379,7 +388,7 @@ void P2PPeerConnectionChannel::OnIncomingSignalingMessage(
   if (ended_)
     return;
   std::string message_type;
-  rtc::GetStringFromJsonObject(json_message, kMessageTypeKey, &message_type);
+  webrtc::GetStringFromJsonObject(json_message, kMessageTypeKey, &message_type);
   if (message_type.empty()) {
     RTC_LOG(LS_WARNING) << "Cannot get type from incoming message.";
     return;
@@ -392,23 +401,23 @@ void P2PPeerConnectionChannel::OnIncomingSignalingMessage(
       stop_send_needed_ = false;
     }
     Json::Value ua;
-    rtc::GetValueFromJsonObject(json_message, kMessageDataKey, &ua);
+    webrtc::GetValueFromJsonObject(json_message, kMessageDataKey, &ua);
     OnMessageUserAgent(ua);
   } else if (message_type == kChatTrackSources) {
     Json::Value track_sources;
-    rtc::GetValueFromJsonObject(json_message, kMessageDataKey, &track_sources);
+    webrtc::GetValueFromJsonObject(json_message, kMessageDataKey, &track_sources);
     OnMessageTrackSources(track_sources);
   } else if (message_type == kChatStreamInfo) {
     Json::Value stream_info;
-    rtc::GetValueFromJsonObject(json_message, kMessageDataKey, &stream_info);
+    webrtc::GetValueFromJsonObject(json_message, kMessageDataKey, &stream_info);
     OnMessageStreamInfo(stream_info);
   } else if (message_type == kChatSignal) {
     Json::Value signal;
-    rtc::GetValueFromJsonObject(json_message, kMessageDataKey, &signal);
+    webrtc::GetValueFromJsonObject(json_message, kMessageDataKey, &signal);
     OnMessageSignal(signal);
   } else if (message_type == kChatTracksAdded) {
     Json::Value tracks;
-    rtc::GetValueFromJsonObject(json_message, kMessageDataKey, &tracks);
+    webrtc::GetValueFromJsonObject(json_message, kMessageDataKey, &tracks);
     OnMessageTracksAdded(tracks);
   } else if (message_type == kChatClosed) {
     OnMessageStop();
@@ -492,20 +501,28 @@ void P2PPeerConnectionChannel::OnMessageSignal(Json::Value& message) {
   RTC_LOG(LS_INFO) << "OnMessageSignal";
   string type;
   string desc;
-  rtc::GetStringFromJsonObject(message, kSessionDescriptionTypeKey, &type);
+  webrtc::GetStringFromJsonObject(message, kSessionDescriptionTypeKey, &type);
   RTC_LOG(LS_INFO) << "Received message type: " << type;
   if (type == "offer" || type == "answer") {
     if (type == "offer" && session_state_ == kSessionStateMatched) {
       ChangeSessionState(kSessionStateConnecting);
     }
     string sdp;
-    if (!rtc::GetStringFromJsonObject(message, kSessionDescriptionSdpKey,
+    if (!webrtc::GetStringFromJsonObject(message, kSessionDescriptionSdpKey,
                                       &sdp)) {
       RTC_LOG(LS_WARNING) << "Cannot parse received sdp.";
       return;
     }
+    // M151: CreateSessionDescription takes an SdpType enum, not the raw
+    // "offer"/"answer" string. SdpTypeFromString returns std::optional.
+    std::optional<webrtc::SdpType> sdp_type =
+        webrtc::SdpTypeFromString(type);
+    if (!sdp_type.has_value()) {
+      RTC_LOG(LS_WARNING) << "Unrecognized SDP type: " << type;
+      return;
+    }
     std::unique_ptr<webrtc::SessionDescriptionInterface> description(
-        webrtc::CreateSessionDescription(type, sdp, nullptr));
+        webrtc::CreateSessionDescription(*sdp_type, sdp, nullptr));
     if (!description) {
       RTC_LOG(LS_ERROR) << "Failed to create session description.";
       return;
@@ -526,7 +543,9 @@ void P2PPeerConnectionChannel::OnMessageSignal(Json::Value& message) {
         RTC_DCHECK(false);
       }
       std::unique_ptr<webrtc::SessionDescriptionInterface> new_desc(
-          webrtc::CreateSessionDescription(type, sdp_string, nullptr));
+          // M151: CreateSessionDescription takes SdpType, not the raw string.
+          webrtc::CreateSessionDescription(
+              *webrtc::SdpTypeFromString(type), sdp_string, nullptr));
       // Sychronous call. After done, will invoke OnSetRemoteDescription. If
       // remote sent an offer, we create answer for it.
       RTC_LOG(LS_WARNING) << "SetRemoteSdp:" << sdp_string;
@@ -537,9 +556,9 @@ void P2PPeerConnectionChannel::OnMessageSignal(Json::Value& message) {
     string sdp_mid;
     string candidate;
     int sdp_mline_index;
-    rtc::GetStringFromJsonObject(message, kIceCandidateSdpMidKey, &sdp_mid);
-    rtc::GetStringFromJsonObject(message, kIceCandidateSdpNameKey, &candidate);
-    rtc::GetIntFromJsonObject(message, kIceCandidateSdpMLineIndexKey,
+    webrtc::GetStringFromJsonObject(message, kIceCandidateSdpMidKey, &sdp_mid);
+    webrtc::GetStringFromJsonObject(message, kIceCandidateSdpNameKey, &candidate);
+    webrtc::GetIntFromJsonObject(message, kIceCandidateSdpMLineIndexKey,
                               &sdp_mline_index);
     webrtc::IceCandidateInterface* ice_candidate = webrtc::CreateIceCandidate(
         sdp_mid, sdp_mline_index, candidate, nullptr);
@@ -601,8 +620,8 @@ void P2PPeerConnectionChannel::OnMessageTrackSources(
   string id;
   string source;
   for (Json::Value::ArrayIndex idx = 0; idx != track_sources.size(); idx++) {
-    rtc::GetStringFromJsonObject(track_sources[idx], kTrackIdKey, &id);
-    rtc::GetStringFromJsonObject(track_sources[idx], kTrackSourceKey, &source);
+    webrtc::GetStringFromJsonObject(track_sources[idx], kTrackIdKey, &id);
+    webrtc::GetStringFromJsonObject(track_sources[idx], kTrackSourceKey, &source);
     // Track source information collect.
     std::pair<std::string, std::string> track_source_info;
     track_source_info = std::make_pair(id, source);
@@ -639,7 +658,7 @@ void P2PPeerConnectionChannel::OnSignalingChange(
       }
       sdp_string = SdpUtils::SetPreferVideoCodecs(sdp_string, video_codecs);
       std::unique_ptr<webrtc::SessionDescriptionInterface> new_desc(
-          webrtc::CreateSessionDescription(pending_remote_sdp_->type(),
+          webrtc::CreateSessionDescription(pending_remote_sdp_->GetType(),
                                            sdp_string, nullptr));
       pending_remote_sdp_.reset();
       peer_connection_->SetRemoteDescription(std::move(new_desc), observer);
@@ -656,7 +675,7 @@ void P2PPeerConnectionChannel::OnSignalingChange(
 }
 
 void P2PPeerConnectionChannel::OnAddStream(
-    rtc::scoped_refptr<MediaStreamInterface> stream) {
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {
   Json::Value stream_tracks;
   {
     webrtc::MutexLock lock(&remote_track_source_info_mutex_);
@@ -684,7 +703,7 @@ void P2PPeerConnectionChannel::OnAddStream(
   SendSignalingMessage(json_tracks);
 }
 void P2PPeerConnectionChannel::OnRemoveStream(
-    rtc::scoped_refptr<MediaStreamInterface> stream) {
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {
   if (remote_streams_.find(stream->id()) == remote_streams_.end()) {
     RTC_LOG(LS_WARNING) << "Remove an invalid stream.";
     RTC_DCHECK(false);
@@ -700,7 +719,7 @@ void P2PPeerConnectionChannel::OnRemoveStream(
     remote_track_source_info_.erase(track->id());
 }
 void P2PPeerConnectionChannel::OnDataChannel(
-    rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {
+    webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {
   // If a new data channel is create, delete the old one to save resource.
   // Currently only one data channel for one connection. If we are going to
   // support multiple data channels(one for text, one for large files), replace
@@ -830,8 +849,11 @@ void P2PPeerConnectionChannel::OnCreateSessionDescriptionSuccess(
     video_codecs.push_back(video_enc_param.codec.name);
   }
   sdp_string = SdpUtils::SetPreferVideoCodecs(sdp_string, video_codecs);
-  webrtc::SessionDescriptionInterface* new_desc(
-      webrtc::CreateSessionDescription(desc->type(), sdp_string, nullptr));
+  // M151: CreateSessionDescription returns unique_ptr; release it because
+  // SetLocalDescription below still takes a raw pointer it takes ownership of.
+  webrtc::SessionDescriptionInterface* new_desc =
+      webrtc::CreateSessionDescription(desc->GetType(), sdp_string, nullptr)
+          .release();
   peer_connection_->SetLocalDescription(observer.get(), new_desc);
 }
 void P2PPeerConnectionChannel::OnCreateSessionDescriptionFailure(
@@ -1073,7 +1095,7 @@ void P2PPeerConnectionChannel::GetConnectionStats(
     }
     return;
   }
-  rtc::scoped_refptr<FunctionalStatsObserver> observer =
+  webrtc::scoped_refptr<FunctionalStatsObserver> observer =
       FunctionalStatsObserver::Create(std::move(on_success));
   peer_connection_->GetStats(
       observer.get(), nullptr,
@@ -1095,7 +1117,7 @@ void P2PPeerConnectionChannel::GetConnectionStats(
     }
     return;
   }
-  rtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback> observer =
+  webrtc::scoped_refptr<FunctionalStandardRTCStatsCollectorCallback> observer =
       FunctionalStandardRTCStatsCollectorCallback::Create(
           std::move(on_success));
   peer_connection_->GetStats(observer.get());
@@ -1116,7 +1138,7 @@ void P2PPeerConnectionChannel::GetStats(
     }
     return;
   }
-  rtc::scoped_refptr<FunctionalNativeStatsObserver> observer =
+  webrtc::scoped_refptr<FunctionalNativeStatsObserver> observer =
       FunctionalNativeStatsObserver::Create(std::move(on_success));
   peer_connection_->GetStats(
       observer.get(), nullptr,
@@ -1270,13 +1292,13 @@ void P2PPeerConnectionChannel::OnDataChannelMessage(
     return;
   }
   std::string message_id;
-  rtc::GetStringFromJsonObject(json_data, kTextMessageIdKey, &message_id);
+  webrtc::GetStringFromJsonObject(json_data, kTextMessageIdKey, &message_id);
   if (message_id.empty()) {
     RTC_LOG(LS_WARNING) << "Cannot get id from incoming text message.";
     return;
   }
   std::string message;
-  rtc::GetStringFromJsonObject(json_data, kTextMessageDataKey, &message);
+  webrtc::GetStringFromJsonObject(json_data, kTextMessageDataKey, &message);
   if (message.empty()) {
     RTC_LOG(LS_WARNING) << "Cannot get content from incoming text message.";
     return;
@@ -1297,14 +1319,21 @@ void P2PPeerConnectionChannel::OnDataChannelMessage(
 }
 void P2PPeerConnectionChannel::CreateDataChannel(const std::string& label) {
   webrtc::DataChannelInit config;
-  data_channel_ = peer_connection_->CreateDataChannel(label, &config);
+  // M151: CreateDataChannel was replaced by CreateDataChannelOrError, which
+  // returns RTCErrorOr instead of a null pointer on failure.
+  auto dc = peer_connection_->CreateDataChannelOrError(label, &config);
+  if (dc.ok()) {
+    data_channel_ = dc.MoveValue();
+  } else {
+    RTC_LOG(LS_ERROR) << "CreateDataChannel failed: " << dc.error().message();
+  }
   if (data_channel_)
     data_channel_->RegisterObserver(this);
   OnNegotiationNeeded();
 }
 webrtc::DataBuffer P2PPeerConnectionChannel::CreateDataBuffer(
     const std::string& data) {
-  rtc::CopyOnWriteBuffer buffer(data.c_str(), data.length());
+  webrtc::CopyOnWriteBuffer buffer(data.c_str(), data.length());
   webrtc::DataBuffer data_buffer(buffer, false);
   return data_buffer;
 }
@@ -1389,15 +1418,15 @@ Json::Value P2PPeerConnectionChannel::UaInfo() {
 }
 void P2PPeerConnectionChannel::HandleRemoteCapability(Json::Value& ua) {
   Json::Value capabilities;
-  rtc::GetValueFromJsonObject(ua, kUaCapabilitiesKey, &capabilities);
-  rtc::GetBoolFromJsonObject(capabilities, kUaContinualGatheringKey,
+  webrtc::GetValueFromJsonObject(ua, kUaCapabilitiesKey, &capabilities);
+  webrtc::GetBoolFromJsonObject(capabilities, kUaContinualGatheringKey,
                              &remote_side_supports_continual_ice_gathering_);
-  rtc::GetBoolFromJsonObject(capabilities, kUaUnifiedPlanKey,
+  webrtc::GetBoolFromJsonObject(capabilities, kUaUnifiedPlanKey,
                              &remote_side_supports_unified_plan_);
   remote_side_supports_plan_b_ = !remote_side_supports_unified_plan_;
-  rtc::GetBoolFromJsonObject(capabilities, kUaStreamRemovableKey,
+  webrtc::GetBoolFromJsonObject(capabilities, kUaStreamRemovableKey,
                              &remote_side_supports_remove_stream_);
-  rtc::GetBoolFromJsonObject(capabilities, kUaIgnoresDataChannelAcksKey,
+  webrtc::GetBoolFromJsonObject(capabilities, kUaIgnoresDataChannelAcksKey,
                              &remote_side_ignores_datachannel_acks_);
   RTC_LOG(LS_INFO) << "Remote side supports removing stream? "
                    << remote_side_supports_remove_stream_;

@@ -15,7 +15,7 @@
 #import "webrtc/sdk/objc/Framework/Classes/Common/NSString+StdString.h"
 #import "webrtc/sdk/objc/api/peerconnection/RTCMediaStream+Private.h"
 #import "webrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.h"
-#include "webrtc/rtc_base/helpers.h"
+#include "rtc_base/crypto_random.h"
 @interface OWTLocalStream ()
 - (NSString*)createRandomUuid;
 @end
@@ -145,7 +145,7 @@
   return [NSString stringForStdString:nativeStream->Id()];
 }
 - (NSString*)createRandomUuid{
-  return [NSString stringForStdString:rtc::CreateRandomUuid()];
+  return [NSString stringForStdString:webrtc::CreateRandomUuid()];
 }
 - (void)dealloc {
   RTCLogInfo(@"Dealloc OWTLocalStream.");

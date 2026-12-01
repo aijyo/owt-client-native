@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "talk/owt/sdk/base/win/externalvideodecoderfactory.h"
+#include "api/environment/environment.h"
 #include <vector>
 #include "absl/strings/match.h"
+#include "talk/owt/sdk/include/cpp/owt/base/globalconfiguration.h"
 #include "media/base/codec.h"
 #include "modules/video_coding/codecs/av1/dav1d_decoder.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
@@ -18,7 +20,6 @@
 #ifdef OWT_USE_MSDK
 #include "talk/owt/sdk/base/win/msdkvideodecoder.h"
 #endif
-#include "system_wrappers/include/field_trial.h"
 #include "webrtc/rtc_base/checks.h"
 #include "webrtc/rtc_base/logging.h"
 
@@ -26,8 +27,12 @@ namespace owt {
 namespace base {
 
 ExternalVideoDecoderFactory::ExternalVideoDecoderFactory(ID3D11Device* d3d11_device_external) {
-  range_extension_enabled_ =
-      webrtc::field_trial::IsEnabled("OWT-RangeExtension");
+  // M151: read GlobalConfiguration directly instead of going through a WebRTC
+  // field trial. The value originates in GlobalConfiguration and was only
+  // formatted into the "OWT-RangeExtension" trial string so it could be read
+  // back here; no WebRTC code ever consumed it. M151 removed the global
+  // webrtc::field_trial:: API, so the round trip is gone.
+  range_extension_enabled_ = GlobalConfiguration::GetRangeExtensionEnabled();
   supported_codec_types_.clear();
 
   bool is_vp8_hw_supported = false, is_vp9_hw_supported = false;
@@ -75,13 +80,16 @@ ExternalVideoDecoderFactory::ExternalVideoDecoderFactory(ID3D11Device* d3d11_dev
 
 ExternalVideoDecoderFactory::~ExternalVideoDecoderFactory() {}
 
-std::unique_ptr<webrtc::VideoDecoder>
-ExternalVideoDecoderFactory::CreateVideoDecoder(
-    const webrtc::SdpVideoFormat& format) {
+std::unique_ptr<webrtc::VideoDecoder> ExternalVideoDecoderFactory::Create(
+      const webrtc::Environment& env,
+      const webrtc::SdpVideoFormat& format) {
   bool vp9_hw = false, vp8_hw = false, av1_hw = false, h264_hw = false;
-#ifdef WEBRTC_USE_H265
+  // h265_hw is declared unconditionally: it is read further down in the
+  // `if (vp8_hw || ... || h265_hw || ...)` test, which is NOT inside an
+  // #ifdef WEBRTC_USE_H265. Guarding only the declaration made the file fail to
+  // compile whenever H265 was disabled. Left permanently false in that case,
+  // which is the correct answer.
   bool h265_hw = false;
-#endif
   for (auto& codec : supported_codec_types_) {
     if (codec == webrtc::kVideoCodecAV1)
       av1_hw = true;
@@ -97,17 +105,20 @@ ExternalVideoDecoderFactory::CreateVideoDecoder(
     }
 #endif
   }
-  if (absl::EqualsIgnoreCase(format.name, cricket::kVp9CodecName) && !vp9_hw) {
+  if (absl::EqualsIgnoreCase(format.name, webrtc::kVp9CodecName) && !vp9_hw) {
     return webrtc::VP9Decoder::Create();
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kVp8CodecName) &&
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kVp8CodecName) &&
              !vp8_hw) {
     RTC_LOG(LS_INFO)
         << "Not supporting HW VP8 decoder. Requesting SW decoding.";
-    return webrtc::VP8Decoder::Create();
-  }  else if (absl::EqualsIgnoreCase(format.name, cricket::kH264CodecName) &&
+    // M151 replaced the VP8Decoder class with a free function taking the
+    // Environment. (VP9Decoder::Create() and H264Decoder::Create() still exist,
+    // so those call sites are unchanged.)
+    return webrtc::CreateVp8Decoder(env);
+  }  else if (absl::EqualsIgnoreCase(format.name, webrtc::kH264CodecName) &&
            !h264_hw) {
     return webrtc::H264Decoder::Create();
-  } else if (absl::EqualsIgnoreCase(format.name, cricket::kAv1CodecName) &&
+  } else if (absl::EqualsIgnoreCase(format.name, webrtc::kAv1CodecName) &&
            !av1_hw) {
     return webrtc::CreateDav1dDecoder();
   }
@@ -116,10 +127,15 @@ ExternalVideoDecoderFactory::CreateVideoDecoder(
     if (range_extension_enabled_) {
       return std::make_unique<FFMpegDecoderImpl>();
     } else {
-      return owt::base::D3D11VideoDecoder::Create(cricket::VideoCodec(format));
+      // M151: cricket::VideoCodec no longer exists, and Create() never read it
+      // -- it now takes the SdpVideoFormat we already have.
+      return owt::base::D3D11VideoDecoder::Create(format);
     }
 #endif
 #if defined(OWT_USE_MSDK)
+    // NOTE: not compiled -- owt_msdk_header_root is unset (MediaSDK is deferred,
+    // pending an oneVPL migration). If it is ever enabled, MSDKVideoDecoder::Create
+    // needs the same cricket::VideoCodec -> SdpVideoFormat change applied.
     return owt::base::MSDKVideoDecoder::Create(cricket::VideoCodec(format));
 #endif
   }
@@ -130,8 +146,8 @@ ExternalVideoDecoderFactory::CreateVideoDecoder(
  std::vector<webrtc::SdpVideoFormat> ExternalVideoDecoderFactory::GetSupportedFormats()
     const {
   std::vector<webrtc::SdpVideoFormat> supported_codecs;
-  supported_codecs.push_back(webrtc::SdpVideoFormat(cricket::kVp8CodecName));
-  supported_codecs.push_back(webrtc::SdpVideoFormat(cricket::kAv1CodecName));
+  supported_codecs.push_back(webrtc::SdpVideoFormat(webrtc::kVp8CodecName));
+  supported_codecs.push_back(webrtc::SdpVideoFormat(webrtc::kAv1CodecName));
   for (const webrtc::SdpVideoFormat& format : webrtc::SupportedVP9Codecs())
     supported_codecs.push_back(format);
   for (const webrtc::SdpVideoFormat& format : owt::base::CodecUtils::SupportedH264Codecs())

@@ -17,7 +17,7 @@ namespace owt {
 namespace base {
 MsdkVideoEncoder::MsdkVideoEncoder() :
     callback_(nullptr),
-    encoder_thread_(new rtc::Thread()),
+    encoder_thread_(new webrtc::Thread()),
     inited_(false),
     encoder_session_(nullptr),
     encoder_(nullptr),
@@ -134,7 +134,7 @@ int32_t MsdkVideoEncoder::Encode(const webrtc::VideoFrame& frame,
   if (MFX_FOURCC_NV12 == pInfo.FourCC) {
       //Todo: As an optimization target, later we will use VPP for CSC conversion. For now
       //I420 to NV12 CSC is AVX2 instruction optimized.
-      rtc::scoped_refptr<webrtc::I420BufferInterface> buffer(frame.video_frame_buffer()->ToI420());
+      webrtc::scoped_refptr<webrtc::I420BufferInterface> buffer(frame.video_frame_buffer()->ToI420());
       libyuv::I420ToNV12(buffer->DataY(),
                          buffer->StrideY(),
                          buffer->DataU(),
@@ -197,7 +197,7 @@ int32_t MsdkVideoEncoder::Encode(const webrtc::VideoFrame& frame,
   encodedFrame._encodedWidth = frame.width();
   encodedFrame._completeFrame = true;
   encodedFrame.capture_time_ms_ = frame.render_time_ms();
-  encodedFrame._timeStamp = frame.timestamp();
+  encodedFrame._timeStamp = frame.rtp_timestamp();
   encodedFrame._frameType = is_keyframe_required ? webrtc::kVideoFrameKey : webrtc::kVideoFrameDelta;
   encodedFrame.content_type_ = webrtc::VideoContentType::UNSPECIFIED;
   encodedFrame.rotation_ = webrtc::kVideoRotation_0;
@@ -338,7 +338,7 @@ int32_t MsdkVideoEncoder::InitEncodeOnEncoderThread(
     int number_of_cores,
     size_t max_payload_size) {
   RTC_CHECK(encoder_thread_.get() ==
-            rtc::ThreadManager::Instance()->CurrentThread())
+            webrtc::ThreadManager::Instance()->CurrentThread())
       << "MSDK encoder is running on wrong thread!";
 
   if (!inited_) {

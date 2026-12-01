@@ -6,14 +6,22 @@
 #include "rtc_base/platform_thread.h"
 #include "third_party/webrtc/api/task_queue/default_task_queue_factory.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
-#include "third_party/webrtc/system_wrappers/include/sleep.h"
+// M151: system_wrappers/include/sleep.h was removed; the remaining
+// sleep helper is Thread::SleepMs.
+#include "rtc_base/thread.h"
+// M151: AudioDeviceBuffer (and AudioDeviceModuleImpl::Create) now take a const Environment&
+// instead of a TaskQueueFactory*. CreateEnvironment() supplies the default clock and
+// task queue factory, which is what the old task_queue_factory_ member provided.
+#include "api/environment/environment.h"
+#include "api/environment/environment_factory.h"
 
 namespace owt {
 namespace base {
 CustomizedOutputAudioDeviceModule::CustomizedOutputAudioDeviceModule()
-    : task_queue_factory_(webrtc::CreateDefaultTaskQueueFactory()),
+    : env_(webrtc::CreateEnvironment()),
+      task_queue_factory_(webrtc::CreateDefaultTaskQueueFactory()),
       audio_device_buffer_(
-          new webrtc::AudioDeviceBuffer(task_queue_factory_.get())),
+          new webrtc::AudioDeviceBuffer(env_)),
       playout_frames_in_10ms_(48000 / 100) {}
 
 int32_t CustomizedOutputAudioDeviceModule::RegisterAudioCallback(
@@ -50,7 +58,7 @@ int32_t CustomizedOutputAudioDeviceModule::InitPlayout() {
 bool CustomizedOutputAudioDeviceModule::PlayThreadProcess() {
   if (!playing_)
     return false;
-  int64_t current_time = rtc::TimeMillis();
+  int64_t current_time = webrtc::TimeMillis();
 
   mutex_.lock();
   if (last_call_millis_ == 0 || current_time - last_call_millis_ >= 10) {
@@ -60,9 +68,9 @@ bool CustomizedOutputAudioDeviceModule::PlayThreadProcess() {
     last_call_millis_ = current_time;
   }
   mutex_.unlock();
-  int64_t delta_time = rtc::TimeMillis() - current_time;
+  int64_t delta_time = webrtc::TimeMillis() - current_time;
   if (delta_time < 10) {
-    webrtc::SleepMs(10 - delta_time);
+    webrtc::Thread::SleepMs(10 - delta_time);
   }
   return true;
 }
@@ -73,13 +81,13 @@ int32_t CustomizedOutputAudioDeviceModule::StartPlayout() {
 
   playing_ = true;
   play_thread_ =
-      std::make_unique<rtc::PlatformThread>(rtc::PlatformThread::SpawnJoinable(
+      std::make_unique<webrtc::PlatformThread>(webrtc::PlatformThread::SpawnJoinable(
           [this] {
             while (PlayThreadProcess()) {
             }
           },
           "fake_audio_play_thread",
-          rtc::ThreadAttributes().SetPriority(rtc::ThreadPriority::kRealtime)));
+          webrtc::ThreadAttributes().SetPriority(webrtc::ThreadPriority::kRealtime)));
   return 0;
 }
 

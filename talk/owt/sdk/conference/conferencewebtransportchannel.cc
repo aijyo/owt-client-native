@@ -18,7 +18,7 @@
 #include "webrtc/rtc_base/string_utils.h"
 #include "owt/quic/web_transport_definitions.h"
 
-using namespace rtc;
+using namespace webrtc;
 using namespace owt::quic;
 
 namespace owt {
@@ -45,7 +45,7 @@ ConferenceWebTransportChannel::ConferenceWebTransportChannel(
     const std::string& webtransport_id,
     const std::string& webtransport_token,
     std::shared_ptr<ConferenceSocketSignalingChannel> signaling_channel,
-    std::shared_ptr<rtc::TaskQueue> event_queue)
+    std::shared_ptr<webrtc::TaskQueueBase> event_queue)
     : configuration_(configuration),
       signaling_channel_(signaling_channel),
       connected_(false),

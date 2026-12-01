@@ -12,6 +12,9 @@ declare_args() {
   owt_msdk_lib_root = ""
   owt_msdk_header_root = ""
   owt_sio_header_root = ""
+  if (is_win) {
+    owt_sio_header_root = "//third_party/owt_socketio/src"
+  }
 }
 
 # Introduced for using libvpx config files. We only enable libvpx rate
@@ -110,7 +113,7 @@ if (!is_ios) {
         ":owt_sdk_p2p",
         "//third_party/webrtc",
         "//third_party/webrtc:webrtc",
-        "//third_party/webrtc/api:libjingle_peerconnection_api",
+        "//third_party/webrtc/api:peer_connection_interface",
       ]
       if (!owt_cg_server && !owt_cg_client) {
         deps += [ ":owt_sdk_conf" ]
@@ -146,6 +149,9 @@ static_library("owt_sdk_base") {
     "sdk/base/functionalobserver.cc",
     "sdk/base/functionalobserver.h",
     "sdk/base/globalconfiguration.cc",
+    # Vendored from the owt-deps-webrtc fork for M151; see the file header.
+    "sdk/base/h264/prefix_parser.cc",
+    "sdk/base/h264/prefix_parser.h",
     "sdk/base/localcamerastreamparameters.cc",
     "sdk/base/logging.cc",
     "sdk/base/mediautils.cc",
@@ -195,7 +201,8 @@ static_library("owt_sdk_base") {
   public_deps = [
     "//third_party/libyuv:libyuv",
     "//third_party/webrtc/api:create_peerconnection_factory",
-    "//third_party/webrtc/api:libjingle_peerconnection_api",
+    # M151: the libjingle_peerconnection_api umbrella is gone.
+    "//third_party/webrtc/api:peer_connection_interface",
     "//third_party/webrtc/api/audio_codecs:builtin_audio_decoder_factory",
     "//third_party/webrtc/api/audio_codecs:builtin_audio_encoder_factory",
     "//third_party/webrtc/api/task_queue:default_task_queue_factory",
@@ -210,14 +217,50 @@ static_library("owt_sdk_base") {
     "//third_party/webrtc/modules/audio_processing:api",
     "//third_party/webrtc/modules/desktop_capture:desktop_capture",
     "//third_party/webrtc/modules/video_capture:video_capture_module",
-    "//third_party/webrtc/pc:libjingle_peerconnection",
-    "//third_party/webrtc/rtc_base:rtc_base",
+    # M151 removed the pc:libjingle_peerconnection umbrella; these are the
+    # pieces //third_party/webrtc:webrtc itself pulls in.
+    "//third_party/webrtc/pc:peer_connection_factory",
+    "//third_party/webrtc/pc:rtc_pc",
+    "//third_party/webrtc/pc:webrtc_sdp",
+
+    # M151 has no monolithic rtc_base:rtc_base target -- rtc_base is fully
+    # split into fine-grained targets. This set covers what talk/ actually uses
+    # (Thread, PlatformThread, LogMessage, TimeMillis, CopyOnWriteBuffer,
+    # InitializeSSL, PhysicalSocketServer, BasicNetworkManager,
+    # CreateRandomUuid, CallSessionFileRotatingLogSink, ...). Expect to add to
+    # it as the compile surfaces more.
+    "//third_party/webrtc/rtc_base:base64",
+    "//third_party/webrtc/rtc_base:bitstream_reader",
+    "//third_party/webrtc/rtc_base:buffer",
+    "//third_party/webrtc/rtc_base:byte_buffer",
+    "//third_party/webrtc/rtc_base:checks",
+    "//third_party/webrtc/rtc_base:copy_on_write_buffer",
+    "//third_party/webrtc/rtc_base:crypto_random",
+    "//third_party/webrtc/rtc_base:log_sinks",
+    "//third_party/webrtc/rtc_base:logging",
+    "//third_party/webrtc/rtc_base:net_helpers",
+    "//third_party/webrtc/rtc_base:network",
+    "//third_party/webrtc/rtc_base:platform_thread",
+    "//third_party/webrtc/rtc_base:refcount",
+    "//third_party/webrtc/rtc_base:rtc_event",
+    "//third_party/webrtc/rtc_base:socket_address",
+    "//third_party/webrtc/rtc_base:ssl",
+    "//third_party/webrtc/rtc_base:stringutils",
+    "//third_party/webrtc/rtc_base:threading",
+    "//third_party/webrtc/rtc_base:timeutils",
+
     "//third_party/webrtc/rtc_base:rtc_json",
-    "//third_party/webrtc/system_wrappers:field_trial",
+
+    # M151 moved field trials out of system_wrappers; they are now injected via
+    # api/field_trials.h rather than read from a global.
+    "//third_party/webrtc/api:field_trials",
     "//third_party/webrtc/system_wrappers:metrics",
     "//third_party/webrtc/system_wrappers:system_wrappers",
   ]
-  deps = [ "//base:logging_buildflags" ]
+  # Dropped for M151: WebRTC no longer checks out Chromium's src/base at all
+  # (it left WebRTC's DEPS somewhere between M108 and M151), so //base does not
+  # exist in this tree. Nothing here needed it -- talk/ has no #include "base/..."
+  # and no BUILDFLAG() uses; this was the last reference.
   include_dirs = [
     "sdk/include/cpp",
     "//third_party",
@@ -245,10 +288,17 @@ static_library("owt_sdk_base") {
   if (owt_ffmpeg_root != "") {
     include_dirs += [ owt_ffmpeg_root + "/include" ]
     lib_dirs = [ owt_ffmpeg_root + "/lib" ]
-    libs = [
-      "avcodec",
-      "avutil",
-    ]
+    if (is_win) {
+      libs = [
+        "avcodec.lib",
+        "avutil.lib",
+      ]
+    } else {
+      libs = [
+        "avcodec",
+        "avutil",
+      ]
+    }
   }
 
   if (rtc_use_x11) {
@@ -604,12 +654,19 @@ if (owt_include_tests) {
     testonly = true
     sources = [
       "sdk/base/mediautils_unittest.cc",
+      # Runtime checks for the paths rewritten during the M151 port.
+      "sdk/test/m151_port_smoketest.cc",
       "sdk/test/unittest_main.cc",
     ]
     deps = [
       ":owt_sdk_base",
       "//testing/gmock",
       "//testing/gtest",
+    ]
+
+    include_dirs = [
+      "sdk/include/cpp",
+      "//third_party",
     ]
     libs = []
     if (is_win) {

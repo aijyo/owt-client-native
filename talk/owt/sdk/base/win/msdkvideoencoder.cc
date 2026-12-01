@@ -11,6 +11,7 @@
 #include "talk/owt/sdk/base/win/d3d_allocator.h"
 #include "talk/owt/sdk/base/win/msdkvideobase.h"
 #include "talk/owt/sdk/base/win/msdkvideoencoder.h"
+#include "talk/owt/sdk/include/cpp/owt/base/globalconfiguration.h"
 #include "webrtc/modules/video_coding/codecs/vp9/include/vp9_globals.h"
 #include "webrtc/common_video/h264/h264_common.h"
 #ifdef WEBRTC_USE_H265
@@ -21,10 +22,9 @@
 #include "webrtc/rtc_base/system/file_wrapper.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/rtc_base/thread.h"
-#include "webrtc/system_wrappers/include/field_trial.h"
 #include "vp9/ratectrl_rtc.h"
 
-using namespace rtc;
+using namespace webrtc;
 // H.265/H.264 start code length.
 #define NAL_SC_LENGTH 4
 #define NAL_SC_ALT_LENGTH 3
@@ -86,7 +86,7 @@ MSDKVideoEncoder::MSDKVideoEncoder(const cricket::VideoCodec& format)
       bitrate_(0),
       width_(0),
       height_(0),
-      encoder_thread_(rtc::Thread::Create()),
+      encoder_thread_(webrtc::Thread::Create()),
       inited_(false) {
   m_penc_surfaces_ = nullptr;
   m_frames_processed_ = 0;
@@ -99,8 +99,14 @@ MSDKVideoEncoder::MSDKVideoEncoder(const cricket::VideoCodec& format)
   gof_idx_ = 0;
   rtp_codec_parameters_ = format;
 
+  // M151: the global webrtc::field_trial:: API is gone. OWT sets this
+  // trial itself from GlobalConfiguration::GetPostEncodeDumpEnabled() (see
+  // PeerConnectionDependencyFactory), so read the source of truth directly
+  // rather than round-tripping through a trial string this process can no
+  // longer query. The trial is still injected into WebRTC so its own
+  // frame_dumping_encoder keeps working.
   encoder_dump_file_name_ =
-      webrtc::field_trial::FindFullName("WebRTC-EncoderDataDumpDirectory");
+      GlobalConfiguration::GetPostEncodeDumpEnabled() ? "." : "";
   // Because '/' can't be used inside a field trial parameter, we use ';'
   // instead.
   // This is only relevant to WebRTC-EncoderDataDumpDirectory
@@ -113,7 +119,7 @@ MSDKVideoEncoder::MSDKVideoEncoder(const cricket::VideoCodec& format)
     char filename_buffer[256];
     rtc::SimpleStringBuilder ssb(filename_buffer);
     ssb << encoder_dump_file_name_ << "/webrtc_send_stream_"
-        << rtc::TimeMicros() << ".ivf";
+        << webrtc::TimeMicros() << ".ivf";
     dump_writer_ =
         webrtc::IvfFileWriter::Wrap(webrtc::FileWrapper::OpenWriteOnly(
             ssb.str()), /* byte_limit= */ 100000000);
@@ -638,7 +644,7 @@ int MSDKVideoEncoder::Encode(
   ptr = pData.Y + pInfo.CropX + pInfo.CropY * pData.Pitch;
 
   if (MFX_FOURCC_NV12 == pInfo.FourCC) {
-    rtc::scoped_refptr<webrtc::I420BufferInterface> buffer(
+    webrtc::scoped_refptr<webrtc::I420BufferInterface> buffer(
         input_image.video_frame_buffer()->ToI420());
 
     libyuv::I420ToNV12(buffer->DataY(), buffer->StrideY(), buffer->DataU(),
@@ -649,7 +655,7 @@ int MSDKVideoEncoder::Encode(
     return WEBRTC_VIDEO_CODEC_ERROR;
   } else if (MFX_FOURCC_P010 == pInfo.FourCC) {
     // Source is always I420.
-    rtc::scoped_refptr<webrtc::I420BufferInterface> buffer(
+    webrtc::scoped_refptr<webrtc::I420BufferInterface> buffer(
         input_image.video_frame_buffer()->ToI420());
     libyuv::I420ToI010(buffer->DataY(), buffer->StrideY(), buffer->DataU(),
                        buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
@@ -737,7 +743,7 @@ retry:
   encodedFrame._encodedHeight = input_image.height();
   encodedFrame._encodedWidth = input_image.width();
   encodedFrame.capture_time_ms_ = input_image.render_time_ms();
-  encodedFrame.SetTimestamp(input_image.timestamp());
+  encodedFrame.SetRtpTimestamp(input_image.rtp_timestamp());
   // For VP9 we will override this.
   encodedFrame._frameType = is_keyframe_required
                                 ? webrtc::VideoFrameType::kVideoFrameKey

@@ -23,7 +23,7 @@ namespace base {
 
 VcmCapturer::VcmCapturer()
     : vcm_(nullptr),
-      vcm_thread_(rtc::Thread::CreateWithSocketServer()) {
+      vcm_thread_(webrtc::Thread::CreateWithSocketServer()) {
   vcm_thread_->Start();
 }
 
@@ -66,7 +66,7 @@ bool VcmCapturer::Init(size_t width,
 
   return true;
 }
-rtc::scoped_refptr<webrtc::VideoCaptureModule>
+webrtc::scoped_refptr<webrtc::VideoCaptureModule>
 VcmCapturer::CreateDeviceOnVCMThread(
     const char* unique_device_utf8) {
   return webrtc::VideoCaptureFactory::Create(unique_device_utf8);

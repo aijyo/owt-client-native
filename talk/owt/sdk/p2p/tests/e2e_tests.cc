@@ -49,7 +49,7 @@ class VideoDumpSink : public owt::base::VideoRendererInterface {
   void RenderFrame(std::unique_ptr<VideoBuffer> buffer) {
     if (to_be_skipped_ == 0) {
       webrtc::test::JpegFrameWriter frame_writer(output_filename_);
-      rtc::scoped_refptr<webrtc::I420Buffer> image_buffer =
+      webrtc::scoped_refptr<webrtc::I420Buffer> image_buffer =
           webrtc::I420Buffer::Copy(
               buffer->resolution.width, buffer->resolution.height,
               buffer->buffer, buffer->resolution.width,
@@ -113,7 +113,7 @@ class EndToEndTest : public ::testing::Test {
                 webrtc::TaskQueueFactory::Priority::NORMAL))),
         client1_(nullptr),
         client2_(nullptr) {
-    rtc::LogMessage::SetLogToStderr(true);
+    webrtc::LogMessage::SetLogToStderr(true);
     task_queue_->PostTask([this] {
       P2PClientConfiguration configuration;
       client1_ = std::make_shared<P2PClient>(configuration, signaling_channel_);
@@ -153,23 +153,23 @@ TEST_F(EndToEndTest, SendMessgeCanBeReceived) {
   loop_.Run();
 }
 
-rtc::scoped_refptr<MediaStreamInterface> CreateFakeMediaStream() {
+webrtc::scoped_refptr<MediaStreamInterface> CreateFakeMediaStream() {
   auto* pcdf = owt::base::PeerConnectionDependencyFactory::Get();
-  rtc::scoped_refptr<MediaStreamInterface> media_stream =
+  webrtc::scoped_refptr<MediaStreamInterface> media_stream =
       pcdf->CreateLocalMediaStream("fake-media-stream");
   auto source_config = webrtc::FrameGeneratorCapturerVideoTrackSource::Config();
   source_config.num_squares_generated = 3;
-  rtc::scoped_refptr<webrtc::FrameGeneratorCapturerVideoTrackSource>
+  webrtc::scoped_refptr<webrtc::FrameGeneratorCapturerVideoTrackSource>
       video_track_source =
           pcdf->SignalingThreadForTesting()->BlockingCall([&source_config] {
-            rtc::scoped_refptr<webrtc::FrameGeneratorCapturerVideoTrackSource>
-                source = rtc::make_ref_counted<
+            webrtc::scoped_refptr<webrtc::FrameGeneratorCapturerVideoTrackSource>
+                source = webrtc::make_ref_counted<
                     webrtc::FrameGeneratorCapturerVideoTrackSource>(
                     source_config, webrtc::Clock::GetRealTimeClock(), false);
             source->Start();
             return source;
           });
-  rtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
+  webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
       pcdf->CreateLocalVideoTrack("fake-video-track", video_track_source.get());
   media_stream->AddTrack(video_track);
   return media_stream;

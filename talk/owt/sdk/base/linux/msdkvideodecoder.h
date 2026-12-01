@@ -75,7 +75,7 @@ class MsdkVideoDecoder : public webrtc::VideoDecoder {
   uint32_t bit_stream_offset_;
   uint32_t search_start;
 
-  std::unique_ptr<rtc::Thread> decoder_thread_;
+  std::unique_ptr<webrtc::Thread> decoder_thread_;
   MFXVideoSession* decoder_session_;
   MFXVideoDECODE* decoder_;
 

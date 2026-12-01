@@ -10,7 +10,7 @@
 namespace owt {
 namespace base {
 class WebrtcVideoRendererImpl
-    : public rtc::VideoSinkInterface<webrtc::VideoFrame> {
+    : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
   WebrtcVideoRendererImpl(VideoRendererInterface& renderer)
       : renderer_(renderer) {}
