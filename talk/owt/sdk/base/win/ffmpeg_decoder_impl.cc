@@ -147,7 +147,7 @@ int FFMpegDecoderImpl::AVGetBuffer2(AVCodecContext* context,
   int total_size = y_size + 2 * uv_size;
 
   av_frame->format = context->pix_fmt;
-  av_frame->reordered_opaque = context->reordered_opaque;
+  // ffmpeg8: reordered_opaque removed; the frame's pts propagates automatically.
 
   // Create a VideoFrame object, to keep a reference to the buffer.
   av_frame->buf[0] = av_buffer_create(
@@ -384,7 +384,7 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
   }
   packet->size = static_cast<int>(input_image.size());
   int64_t frame_timestamp_us = input_image.ntp_time_ms_ * 1000;  // ms -> μs
-  av_context_->reordered_opaque = frame_timestamp_us;
+  packet->pts = frame_timestamp_us;   // ffmpeg8: was av_context_->reordered_opaque
 
   int result = avcodec_send_packet(av_context_.get(), packet.get());
 
@@ -403,7 +403,7 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
 
   // We don't expect reordering. Decoded frame timestamp should match
   // the input one.
-  RTC_DCHECK_EQ(av_frame_->reordered_opaque, frame_timestamp_us);
+  RTC_DCHECK_EQ(av_frame_->pts, frame_timestamp_us);   // ffmpeg8: was reordered_opaque
 
   // Maybe it is possible to get QP directly from FFmpeg.
   h265_bitstream_parser_.ParseBitstream(input_image);

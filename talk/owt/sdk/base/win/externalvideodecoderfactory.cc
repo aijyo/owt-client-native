@@ -78,10 +78,8 @@ ExternalVideoDecoderFactory::~ExternalVideoDecoderFactory() {}
 std::unique_ptr<webrtc::VideoDecoder>
 ExternalVideoDecoderFactory::CreateVideoDecoder(
     const webrtc::SdpVideoFormat& format) {
-  bool vp9_hw = false, vp8_hw = false, av1_hw = false, h264_hw = false;
-#ifdef WEBRTC_USE_H265
-  bool h265_hw = false;
-#endif
+  // h265_hw declared unconditionally — it's referenced below regardless of WEBRTC_USE_H265.
+  bool vp9_hw = false, vp8_hw = false, av1_hw = false, h264_hw = false, h265_hw = false;
   for (auto& codec : supported_codec_types_) {
     if (codec == webrtc::kVideoCodecAV1)
       av1_hw = true;

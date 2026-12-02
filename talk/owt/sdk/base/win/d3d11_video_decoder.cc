@@ -5,6 +5,7 @@
 #include "talk/owt/sdk/base/win/d3d11_video_decoder.h"
 #include <algorithm>
 #include <limits>
+#include <dxgi.h>   // IDXGIFactory1/IDXGIAdapter1: pick the codec-capable GPU on multi-GPU hosts
 
 #include "system_wrappers/include/metrics.h"
 #include "talk/owt/sdk/base/mediautils.h"
@@ -97,10 +98,38 @@ int D3D11VideoDecoder::InitHwContext(AVCodecContext* ctx,
   device_ctx = (AVHWDeviceContext*)device_ref->data;
   device_hwctx = (AVD3D11VADeviceContext*)device_ctx->hwctx;
 
-  hr = D3D11CreateDevice(
-      nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, creation_flags, feature_levels,
-      sizeof(feature_levels) / sizeof(feature_levels[0]), D3D11_SDK_VERSION,
-      &device_hwctx->device, &feature_levels_out, &d3d11_device_context_);
+  // Multi-GPU hosts: D3D11CreateDevice(nullptr) picks the default (often discrete) adapter.
+  // A discrete Radeon RX550 (Polaris) has NO VP9/AV1 HW decode, so VP9 streams fail hwaccel
+  // init ("No decoder device for codec found"). Prefer the Intel iGPU (vendor 0x8086 — has
+  // VP9/AV1/HEVC/H264 decode). Scoped block so the DXGI refs don't cross the `goto fail`.
+  {
+    IDXGIAdapter* chosen_adapter = nullptr;
+    IDXGIFactory1* dxgi_factory = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&dxgi_factory)) &&
+        dxgi_factory) {
+      IDXGIAdapter1* a = nullptr;
+      for (UINT i = 0; dxgi_factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 desc{};
+        a->GetDesc1(&desc);
+        if (desc.VendorId == 0x8086 && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+          chosen_adapter = a;   // keep this ref (Intel iGPU)
+          RTC_LOG(LS_ERROR) << "[hwdec] Selected Intel adapter (0x8086) for HW decode.";
+          break;
+        }
+        a->Release();
+      }
+      dxgi_factory->Release();
+    }
+    if (!chosen_adapter)
+      RTC_LOG(LS_ERROR) << "[hwdec] No Intel adapter; using default (may lack VP9/AV1).";
+    hr = D3D11CreateDevice(
+        chosen_adapter,
+        chosen_adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, creation_flags, feature_levels,
+        sizeof(feature_levels) / sizeof(feature_levels[0]), D3D11_SDK_VERSION,
+        &device_hwctx->device, &feature_levels_out, &d3d11_device_context_);
+    if (chosen_adapter) chosen_adapter->Release();
+  }
   if (FAILED(hr)) {
     RTC_LOG(LS_ERROR) << "Failed to create D3d11 DEVICE for dxva decoding.";
     err = -1;
@@ -268,8 +297,7 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
 
   int64_t decode_start_time = clock_->CurrentTime().ms_or(0);
   AVFrame* frame = nullptr;
-  AVPacket packet;
-  av_init_packet(&packet);
+  AVPacket packet{};   // ffmpeg8: av_init_packet() removed; zero-init + set fields below
   packet.data = input_image.GetEncodedData()->data();
 
   if (input_image.size() >
@@ -284,7 +312,7 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
   if (current_side_data_.size() > 0) {
     side_data_list_[input_image.Timestamp()] = current_side_data_;
   }
-  decoder_ctx->reordered_opaque = (int64_t)input_image.Timestamp();
+  packet.pts = (int64_t)input_image.Timestamp();   // ffmpeg8: reordered_opaque removed; carry ts via pts
 
   int result = avcodec_send_packet(decoder_ctx, &packet);
   if (result < 0) {
@@ -330,7 +358,7 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
           goto fail;
         }
 
-        uint32_t pts = static_cast<uint32_t>(frame->reordered_opaque);
+        uint32_t pts = static_cast<uint32_t>(frame->pts);   // ffmpeg8: was frame->reordered_opaque
         size_t side_data_size = 0;
         RtlZeroMemory(&surface_handle_->side_data[0],
                       OWT_ENCODED_IMAGE_SIDE_DATA_SIZE_MAX);
