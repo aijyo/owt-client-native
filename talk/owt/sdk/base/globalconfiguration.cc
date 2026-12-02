@@ -2,8 +2,21 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 #include "owt/base/globalconfiguration.h"
+#include "talk/owt/sdk/base/customizedaudiocodecfactory.h"
 namespace owt {
 namespace base {
+bool GlobalConfiguration::SetCustomizedAudioEncoderEnabled(
+    const AudioCodecSettings& settings,
+    std::unique_ptr<AudioEncoderInterface> encoder) {
+  return GetCustomizedAudioCodecRegistry().SetEncoder(settings,
+                                                      std::move(encoder));
+}
+bool GlobalConfiguration::SetCustomizedAudioDecoderEnabled(
+    const AudioCodecSettings& settings,
+    std::unique_ptr<AudioDecoderInterface> decoder) {
+  return GetCustomizedAudioCodecRegistry().SetDecoder(settings,
+                                                      std::move(decoder));
+}
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
 // Enable hardware acceleration by default is on.
 bool GlobalConfiguration::hardware_acceleration_enabled_ = true;
@@ -42,4 +55,4 @@ bool GlobalConfiguration::pre_decode_dump_enabled_ = false;
 bool GlobalConfiguration::post_encode_dump_enabled_ = false;
 bool GlobalConfiguration::video_super_resolution_enabled_ = false;
 }  // namespace base
-}
+}  // namespace owt

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "talk/owt/sdk/include/cpp/owt/conference/conferenceclient.h"
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <string>
 #include "talk/owt/sdk/base/mediautils.h"
 #include "talk/owt/sdk/base/stringutils.h"
@@ -23,6 +25,41 @@
 using namespace webrtc;
 namespace owt {
 namespace conference {
+namespace {
+std::optional<AudioCodecParameters> ConferenceAudioFormat(const sio::message::ptr& object) {
+  if (!object || object->get_flag() != sio::message::flag_object)
+    return std::nullopt;
+  const auto& fields = object->get_map();
+  auto codec = fields.find("codec");
+  if (codec == fields.end() || !codec->second ||
+      codec->second->get_flag() != sio::message::flag_string || codec->second->get_string().empty())
+    return std::nullopt;
+  auto number = [&](const char* key) {
+    auto it = fields.find(key);
+    if (it == fields.end() || !it->second || it->second->get_flag() != sio::message::flag_integer)
+      return 0;
+    auto value = it->second->get_int();
+    return value > 0 && value <= std::numeric_limits<int>::max() ? static_cast<int>(value) : 0;
+  };
+  auto name = codec->second->get_string();
+  AudioCodecFormat format{name, number("sampleRate"), number("channelNum"), {}};
+  auto params = fields.find("parameters");
+  if (params != fields.end() && params->second &&
+      params->second->get_flag() == sio::message::flag_object) {
+    for (const auto& [key, value] : params->second->get_map()) {
+      if (value && value->get_flag() == sio::message::flag_string)
+        format.parameters.emplace(key, value->get_string());
+      else if (value && value->get_flag() == sio::message::flag_integer)
+        format.parameters.emplace(key, std::to_string(value->get_int()));
+    }
+  }
+  AudioCodecParameters result(MediaUtils::GetAudioCodecFromString(name == "nellymoser" ? "asao" : name),
+                              format.channels, format.clock_rate);
+  if (result.name == AudioCodec::kUnknown || !format.parameters.empty())
+    result.format = std::move(format);
+  return result;
+}
+}  // namespace
 static const std::unordered_map<std::string, AudioSourceInfo>
     audio_source_names = {{"mic", AudioSourceInfo::kMic},
                           {"screen-cast", AudioSourceInfo::kScreenCast},
@@ -1348,42 +1385,22 @@ void ConferenceClient::ParseStreamInfo(sio::message::ptr stream_info,
         continue;
       std::string track_type = type_info->get_string();
       if (track_type == "audio") {
-        // Parse the VideoInfo structure.
         auto audio_source_obj = (*tit)->get_map()["source"];
         if (audio_source_obj != nullptr &&
             audio_source_obj->get_flag() == sio::message::flag_string) {
           audio_source = audio_source_obj->get_string();
         }
         auto audio_format_obj = (*tit)->get_map()["format"];
-        if (audio_format_obj == nullptr ||
-            audio_format_obj->get_flag() != sio::message::flag_object) {
+        auto audio_codec_param = ConferenceAudioFormat(audio_format_obj);
+        if (!audio_codec_param) {
           RTC_LOG(LS_ERROR) << "Invalid audio format info in media info";
           return;
         }
-        // Main audio capability.
-        std::string codec;
-        unsigned long sample_rate = 0, channel_num = 0;
-        auto sample_rate_obj = audio_format_obj->get_map()["sampleRate"];
-        auto codec_obj = audio_format_obj->get_map()["codec"];
-        auto channel_num_obj = audio_format_obj->get_map()["channelNum"];
-        if (codec_obj == nullptr ||
-            codec_obj->get_flag() != sio::message::flag_string) {
-          RTC_LOG(LS_ERROR) << "codec name in optional audio info invalid.";
-          return;
-        }
         has_audio = true;
-        codec = codec_obj->get_string();
-        if (sample_rate_obj != nullptr)
-          sample_rate = sample_rate_obj->get_int();
-        if (channel_num_obj != nullptr)
-          channel_num = channel_num_obj->get_int();
-        AudioCodecParameters audio_codec_param(
-            MediaUtils::GetAudioCodecFromString(codec), channel_num,
-            sample_rate);
         AudioPublicationSettings audio_publication_settings;
-        audio_publication_settings.codec = audio_codec_param;
+        audio_publication_settings.codec = *audio_codec_param;
         publication_settings.audio.push_back(audio_publication_settings);
-        subscription_capabilities.audio.codecs.push_back(audio_codec_param);
+        subscription_capabilities.audio.codecs.push_back(*audio_codec_param);
         // Optional audio capabilities.
         auto audio_format_obj_optional = (*tit)->get_map()["optional"];
         if (audio_format_obj_optional == nullptr ||
@@ -1399,28 +1416,13 @@ void ConferenceClient::ParseStreamInfo(sio::message::ptr stream_info,
           } else {
             auto formats = audio_format_optional->get_vector();
             for (auto it = formats.begin(); it != formats.end(); ++it) {
-              unsigned long optional_sample_rate = 0, optional_channel_num = 0;
-              auto optional_sample_rate_obj = (*it)->get_map()["sampleRate"];
-              auto optional_codec_obj = (*it)->get_map()["codec"];
-              auto optional_channel_num_obj = (*it)->get_map()["channelNum"];
-              if (optional_codec_obj == nullptr ||
-                  optional_codec_obj->get_flag() != sio::message::flag_string) {
+              auto optional_format = ConferenceAudioFormat(*it);
+              if (!optional_format) {
                 RTC_LOG(LS_ERROR)
                     << "Codec name in optional audio info invalid.";
                 return;
               }
-              codec = optional_codec_obj->get_string();
-              if (codec == "nellymoser") {
-                codec = "asao";
-              }
-              if (optional_sample_rate_obj != nullptr)
-                optional_sample_rate = optional_sample_rate_obj->get_int();
-              if (optional_channel_num_obj != nullptr)
-                optional_channel_num = optional_channel_num_obj->get_int();
-              subscription_capabilities.audio.codecs.push_back(
-                  AudioCodecParameters(
-                      MediaUtils::GetAudioCodecFromString(codec),
-                      optional_channel_num, optional_sample_rate));
+              subscription_capabilities.audio.codecs.push_back(*optional_format);
             }
           }
         }

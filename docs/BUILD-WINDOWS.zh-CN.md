@@ -27,6 +27,8 @@ py -3 scripts/build_windows.py --tests
 
 ## 常用命令
 
+音频插件注册、编码帧发布和订阅回调见[自定义音频编解码与编码帧收发](CUSTOM-AUDIO.zh-CN.md)。
+
 ```powershell
 # 已同步相同版本的依赖，只编译变更并运行测试
 py -3 scripts/build_windows.py --skip-sync --tests

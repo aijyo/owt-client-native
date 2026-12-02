@@ -6,9 +6,12 @@
 #define OWT_P2P_TESTS_FAKE_SIGNALING_CHANNEL_H_
 
 #include "owt/base/exception.h"
-#include "owt/p2p/p2pclient.h"
 #include "owt/p2p/p2psignalingchannelinterface.h"
 #include "third_party/webrtc/api/task_queue/task_queue_base.h"
+
+#ifdef SendMessage
+#undef SendMessage
+#endif
 
 namespace owt {
 namespace p2p {
@@ -41,8 +44,7 @@ class FakeSignalingChannel : public owt::p2p::P2PSignalingChannelInterface {
                        on_failure) override;
 
  private:
-  void RemoveObserver(
-      owt::p2p::P2PSignalingChannelObserver& observer) override {}
+  void RemoveObserver(owt::p2p::P2PSignalingChannelObserver& observer) override;
 
   std::unique_ptr<webrtc::TaskQueueBase, webrtc::TaskQueueDeleter> task_queue_;
   owt::p2p::P2PSignalingChannelObserver* client1_;

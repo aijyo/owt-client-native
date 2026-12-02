@@ -4,6 +4,7 @@
 #ifndef WOOGEEN_BASE_PEERCONNECTIONCHANNEL_H_
 #define WOOGEEN_BASE_PEERCONNECTIONCHANNEL_H_
 #include <vector>
+#include "talk/owt/sdk/base/encodedaudioreceiver.h"
 // M151: sigslot was removed from WebRTC. The only use in talk/ was
 // inheriting sigslot::has_slots<> without connecting any signals.
 #include "webrtc/sdk/media_constraints.h"
@@ -31,6 +32,17 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
  protected:
   virtual ~PeerConnectionChannel();
   bool InitializePeerConnection();
+  bool AddEncodedAudioTransceiver(
+      webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
+      const std::string& stream_id, const AudioCodecFormat& format);
+  bool ConfigurePcmAudioTransceiver(webrtc::RtpTransceiverInterface& transceiver);
+  bool CanPublishPcmAudio() const;
+  bool AddPcmAudioTrack(webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
+                        const std::string& stream_id);
+  bool SelectAudioFormats(webrtc::SessionDescriptionInterface& description,
+                          bool remote,
+                          std::vector<std::string>* rejected_streams = nullptr);
+  void RemoveEncodedAudioSender(const std::string& stream_id);
   const webrtc::SessionDescriptionInterface* LocalDescription();
   webrtc::PeerConnectionInterface::SignalingState SignalingState() const;
   // Apply the bitrate settings on all tracks available. Failing to set any of them
@@ -52,6 +64,9 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
       webrtc::PeerConnectionInterface::SignalingState new_state) override;
   virtual void OnAddStream(
       webrtc::scoped_refptr<MediaStreamInterface> stream) override;
+  void OnAddTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver,
+      const std::vector<webrtc::scoped_refptr<MediaStreamInterface>>& streams) override;
+  void OnRemoveTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver) override;
   virtual void OnRemoveStream(
       webrtc::scoped_refptr<MediaStreamInterface> stream) override;
   virtual void OnDataChannel(
@@ -82,6 +97,7 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
   // Fired when networks changed. (Only works on iOS)
   virtual void OnNetworksChanged();
   PeerConnectionChannelConfiguration configuration_;
+  EncodedAudioReceiverRoutes encoded_audio_receivers_;
   // Use this data channel to send p2p messages.
   // Use a map if we need more than one data channels for a PeerConnection in
   // the future.
@@ -100,6 +116,8 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
   // |factory_| is got from PeerConnectionDependencyFactory::Get() which is
   // shared among all PeerConnectionChannels.
   webrtc::scoped_refptr<PeerConnectionDependencyFactory> factory_;
+  std::mutex encoded_audio_mutex_;
+  std::map<std::string, AudioCodecFormat> encoded_audio_tracks_;
 };
 }
 }

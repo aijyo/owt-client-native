@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 #include "talk/owt/sdk/conference/conferencepeerconnectionchannel.h"
+#include "absl/strings/ascii.h"
 #include <future>
 #include <thread>
 #include <vector>
@@ -181,8 +182,10 @@ void ConferencePeerConnectionChannel::OnSignalingChange(
 void ConferencePeerConnectionChannel::OnAddStream(
     webrtc::scoped_refptr<MediaStreamInterface> stream) {
   RTC_LOG(LS_INFO) << "On add stream.";
-  if (subscribed_stream_ != nullptr)
+  if (subscribed_stream_ != nullptr) {
     subscribed_stream_->MediaStream(stream.get());
+    encoded_audio_receivers_.AddStream(stream->id(), subscribed_stream_->encoded_audio_observation_);
+  }
   std::weak_ptr<ConferencePeerConnectionChannel> weak_this = shared_from_this();
   if (subscribe_success_callback_) {
     bool server_ready = false;
@@ -206,7 +209,9 @@ void ConferencePeerConnectionChannel::OnAddStream(
   }
 }
 void ConferencePeerConnectionChannel::OnRemoveStream(
-    webrtc::scoped_refptr<MediaStreamInterface> stream) {}
+    webrtc::scoped_refptr<MediaStreamInterface> stream) {
+  encoded_audio_receivers_.RemoveStream(stream->id());
+}
 void ConferencePeerConnectionChannel::OnDataChannel(
     webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {}
 void ConferencePeerConnectionChannel::OnRenegotiationNeeded() {}
@@ -266,7 +271,12 @@ void ConferencePeerConnectionChannel::OnIceCandidate(
 }
 void ConferencePeerConnectionChannel::OnCreateSessionDescriptionSuccess(
     webrtc::SessionDescriptionInterface* desc) {
+  std::unique_ptr<webrtc::SessionDescriptionInterface> original(desc);
   RTC_LOG(LS_INFO) << "Create sdp success.";
+  if (!SelectAudioFormats(*desc, false)) {
+    OnSetLocalSessionDescriptionFailure("No compatible audio format for this track.");
+    return;
+  }
   scoped_refptr<FunctionalSetSessionDescriptionObserver> observer =
       FunctionalSetSessionDescriptionObserver::Create(
           std::bind(&ConferencePeerConnectionChannel::
@@ -280,11 +290,6 @@ void ConferencePeerConnectionChannel::OnCreateSessionDescriptionSuccess(
     RTC_LOG(LS_ERROR) << "Error parsing local description.";
     RTC_DCHECK(false);
   }
-  std::vector<AudioCodec> audio_codecs;
-  for (auto& audio_enc_param : configuration_.audio) {
-    audio_codecs.push_back(audio_enc_param.codec.name);
-  }
-  sdp_string = SdpUtils::SetPreferAudioCodecs(sdp_string, audio_codecs);
   std::vector<VideoCodec> video_codecs;
   for (auto& video_enc_param : configuration_.video) {
     video_codecs.push_back(video_enc_param.codec.name);
@@ -324,28 +329,30 @@ void ConferencePeerConnectionChannel::OnSetLocalSessionDescriptionSuccess() {
 }
 void ConferencePeerConnectionChannel::OnSetLocalSessionDescriptionFailure(
     const std::string& error) {
-  RTC_LOG(LS_INFO) << "Set local sdp failed.";
+  const std::string message = "Failed to set local description: " + error;
+  RTC_LOG(LS_INFO) << message;
   if (failure_callback_) {
     std::unique_ptr<Exception> e(new Exception(
-        ExceptionType::kConferenceUnknown, "Failed to set local description."));
+        ExceptionType::kConferenceUnknown, message));
     failure_callback_(std::move(e));
     ResetCallbacks();
   }
-  OnStreamError(std::string("Failed to set local description."));
+  OnStreamError(message);
 }
 void ConferencePeerConnectionChannel::OnSetRemoteSessionDescriptionSuccess() {
   PeerConnectionChannel::OnSetRemoteSessionDescriptionSuccess();
 }
 void ConferencePeerConnectionChannel::OnSetRemoteSessionDescriptionFailure(
     const std::string& error) {
-  RTC_LOG(LS_INFO) << "Set remote sdp failed.";
+  const std::string message = "Failed to set remote description: " + error;
+  RTC_LOG(LS_INFO) << message;
   if (failure_callback_) {
     std::unique_ptr<Exception> e(new Exception(
-        ExceptionType::kConferenceUnknown, "Fail to set remote description."));
+        ExceptionType::kConferenceUnknown, message));
     failure_callback_(std::move(e));
     ResetCallbacks();
   }
-  OnStreamError(std::string("Failed to set remote description."));
+  OnStreamError(message);
 }
 void ConferencePeerConnectionChannel::SetRemoteDescription(
     const std::string& type,
@@ -354,6 +361,10 @@ void ConferencePeerConnectionChannel::SetRemoteDescription(
       webrtc::CreateSessionDescription(webrtc::SdpType::kAnswer, sdp, nullptr));
   if (!desc) {
     RTC_LOG(LS_ERROR) << "Failed to create session description.";
+    return;
+  }
+  if (!SelectAudioFormats(*desc, true)) {
+    OnSetRemoteSessionDescriptionFailure("No compatible audio format in the remote answer.");
     return;
   }
   scoped_refptr<FunctionalSetRemoteDescriptionObserver> observer =
@@ -389,6 +400,16 @@ void ConferencePeerConnectionChannel::Publish(
   if ((!CheckNullPointer((uintptr_t)stream.get(), on_failure)) ||
       (!CheckNullPointer((uintptr_t)stream->MediaStream(), on_failure))) {
     RTC_LOG(LS_INFO) << "Local stream cannot be nullptr.";
+    return;
+  }
+  if (!stream->EncodedAudioFormat() && !stream->MediaStream()->GetAudioTracks().empty() &&
+      !CanPublishPcmAudio()) {
+    if (on_failure)
+      event_queue_->PostTask([on_failure] {
+        on_failure(std::make_unique<Exception>(ExceptionType::kConferenceUnknown,
+            "No PCM audio encoder supports the requested format."));
+      });
+    return;
   }
   if (IsMediaStreamEnded(stream->MediaStream())) {
     if (on_failure != nullptr) {
@@ -619,6 +640,19 @@ void ConferencePeerConnectionChannel::Subscribe(
     audio_options->get_map()["mid"] = sio::string_message::create("0");
     audio_options->get_map()["from"] =
         sio::string_message::create(stream->Id());
+    // The conference tracks request can name one output format. Multiple
+    // alternatives, and codec-specific fmtp, are negotiated in SDP.
+    if (subscribe_options.audio.codecs.size() == 1) {
+      const auto& format = subscribe_options.audio.codecs.front().format;
+      if (!format.name.empty()) {
+        auto requested = sio::object_message::create();
+        requested->get_map()["codec"] =
+            sio::string_message::create(absl::AsciiStrToLower(format.name));
+        requested->get_map()["sampleRate"] = sio::int_message::create(format.clock_rate);
+        requested->get_map()["channelNum"] = sio::int_message::create(format.channels);
+        audio_options->get_map()["format"] = requested;
+      }
+    }
     tracks_options->get_vector().push_back(audio_options);
   }
   if (video_track_count > 0) {
@@ -975,10 +1009,21 @@ void ConferencePeerConnectionChannel::SendPublishMessage(
       [stream, this](std::string session_id, std::string transport_id) {
         SetSessionId(session_id);
         for (const auto& track : stream->MediaStream()->GetAudioTracks()) {
+          if (const auto* format = stream->EncodedAudioFormat()) {
+            if (!AddEncodedAudioTransceiver(track, stream->Id(), *format)) {
+              OnSetLocalSessionDescriptionFailure("Encoded audio format is unavailable.");
+              return;
+            }
+            continue;
+          }
           webrtc::RtpTransceiverInit transceiver_init;
           transceiver_init.stream_ids.push_back(stream->MediaStream()->id());
           transceiver_init.direction = webrtc::RtpTransceiverDirection::kSendOnly;
-          AddTransceiver(track, transceiver_init);
+          auto added = peer_connection_->AddTransceiver(track, transceiver_init);
+          if (!added.ok() || !ConfigurePcmAudioTransceiver(*added.value())) {
+            OnSetLocalSessionDescriptionFailure("Cannot configure the microphone audio formats.");
+            return;
+          }
         }
         for (const auto& track : stream->MediaStream()->GetVideoTracks()) {
           webrtc::RtpTransceiverInit transceiver_init;

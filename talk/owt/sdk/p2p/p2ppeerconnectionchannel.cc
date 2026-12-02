@@ -141,9 +141,23 @@ void P2PPeerConnectionChannel::Publish(
     return;
   }
   RTC_CHECK(stream->MediaStream());
+  if (!stream->EncodedAudioFormat() && !stream->MediaStream()->GetAudioTracks().empty() &&
+      !CanPublishPcmAudio()) {
+    if (on_failure)
+      event_queue_->PostTask([on_failure] {
+        on_failure(std::make_unique<Exception>(ExceptionType::kP2PClientInvalidArgument,
+            "No PCM audio encoder supports the requested format."));
+      });
+    return;
+  }
   std::string stream_label = stream->MediaStream()->id();
-  if (published_streams_.find(stream_label) != published_streams_.end() ||
-      publishing_streams_.find(stream_label) != publishing_streams_.end()) {
+  bool already_published;
+  {
+    std::lock_guard<std::mutex> lock(published_streams_mutex_);
+    already_published = published_streams_.count(stream_label) ||
+                        !publishing_streams_.insert(stream_label).second;
+  }
+  if (already_published) {
     if (on_failure) {
       event_queue_->PostTask([on_failure] {
         std::unique_ptr<Exception> e(
@@ -185,23 +199,22 @@ void P2PPeerConnectionChannel::Publish(
       local_stream_tracks_info_.insert(stream_track_info);
     }
   }
+  RTC_LOG(LS_INFO) << "Session state: " << session_state_;
+  {
+    std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
+    if (stream->EncodedAudioFormat())
+      encoded_publish_callbacks_[stream_label] = on_success;
+    if (on_failure)
+      failure_callbacks_[stream_label] = on_failure;
+  }
   {
     std::lock_guard<std::mutex> lock(pending_publish_streams_mutex_);
     pending_publish_streams_.push_back(stream);
   }
-  {
-    std::lock_guard<std::mutex> lock(published_streams_mutex_);
-    publishing_streams_.insert(stream_label);
-  }
-  RTC_LOG(LS_INFO) << "Session state: " << session_state_;
-  if (on_success) {
+  if (!stream->EncodedAudioFormat() && on_success) {
     // TODO: Here to directly call on_success on publication
     // publish_success_callbacks_[stream_label] = on_success;
     event_queue_->PostTask([on_success] { on_success(); });
-  }
-  if (on_failure) {
-    std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
-    failure_callbacks_[stream_label] = on_failure;
   }
   if (SignalingState() ==
       webrtc::PeerConnectionInterface::SignalingState::kStable)
@@ -241,7 +254,7 @@ void P2PPeerConnectionChannel::Send(
   int message_id = message_seq_num_++;
   content[kTextMessageIdKey] = std::to_string(message_id);
   content[kTextMessageDataKey] = message;
-  std::string data = webrtc::JsonValueToString(content);
+  std::string data = Json::writeString(Json::StreamWriterBuilder(), content);
   if (is_reliable) {
     if (data_channel_ != nullptr &&
         data_channel_->state() ==
@@ -356,7 +369,9 @@ void P2PPeerConnectionChannel::SendSignalingMessage(
     std::function<void(std::unique_ptr<Exception>)> on_failure) {
   if (!signaling_sender_)
     return;
-  std::string json_string = webrtc::JsonValueToString(data);
+  // The pinned JsonCpp writer can end directly with '}'. Keep the complete
+  // document when dispatching offers, answers and ICE to the signaling channel.
+  std::string json_string = Json::writeString(Json::StreamWriterBuilder(), data);
   signaling_sender_->SendSignalingMessage(
       json_string, remote_id_, on_success,
       [=](std::unique_ptr<Exception> exception) {
@@ -533,6 +548,10 @@ void P2PPeerConnectionChannel::OnMessageSignal(Json::Value& message) {
                        << ", set SDP later.";
       pending_remote_sdp_ = std::move(description);
     } else {
+      if (!SelectRemoteAudioFormats(*description)) {
+        OnSetRemoteSessionDescriptionFailure("No compatible audio format in remote SDP.");
+        return;
+      }
       scoped_refptr<FunctionalSetRemoteDescriptionObserver> observer =
           FunctionalSetRemoteDescriptionObserver::Create(std::bind(
               &P2PPeerConnectionChannel::OnSetRemoteDescriptionComplete, this,
@@ -586,6 +605,11 @@ void P2PPeerConnectionChannel::OnMessageTracksAdded(
         local_stream_tracks_info_.end()) {
       std::string stream_label = local_stream_tracks_info_[track_id];
       {
+        std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
+        if (encoded_publish_callbacks_.count(stream_label))
+          continue;  // Wait for the remote description to confirm the format.
+      }
+      {
         std::lock_guard<std::mutex> published_stream_lock(
             published_streams_mutex_);
         auto it = published_streams_.find(stream_label);
@@ -638,6 +662,11 @@ void P2PPeerConnectionChannel::OnSignalingChange(
   RTC_LOG(LS_INFO) << "Signaling state changed: " << new_state;
   if (new_state == webrtc::PeerConnectionInterface::SignalingState::kStable) {
     if (pending_remote_sdp_) {
+      if (!SelectRemoteAudioFormats(*pending_remote_sdp_)) {
+        pending_remote_sdp_.reset();
+        OnSetRemoteSessionDescriptionFailure("No compatible audio format in queued SDP.");
+        return;
+      }
       scoped_refptr<FunctionalSetRemoteDescriptionObserver> observer =
           FunctionalSetRemoteDescriptionObserver::Create(std::bind(
               &P2PPeerConnectionChannel::OnSetRemoteDescriptionComplete, this,
@@ -647,11 +676,6 @@ void P2PPeerConnectionChannel::OnSignalingChange(
         RTC_LOG(LS_ERROR) << "Error parsing local description.";
         RTC_DCHECK(false);
       }
-      std::vector<AudioCodec> audio_codecs;
-      for (auto& audio_enc_param : configuration_.audio) {
-        audio_codecs.push_back(audio_enc_param.codec.name);
-      }
-      sdp_string = SdpUtils::SetPreferAudioCodecs(sdp_string, audio_codecs);
       std::vector<VideoCodec> video_codecs;
       for (auto& video_enc_param : configuration_.video) {
         video_codecs.push_back(video_enc_param.codec.name);
@@ -688,6 +712,7 @@ void P2PPeerConnectionChannel::OnAddStream(
   }
   std::shared_ptr<RemoteStream> remote_stream(
       new RemoteStream(stream.get(), remote_id_));
+  encoded_audio_receivers_.AddStream(stream->id(), remote_stream->encoded_audio_observation_);
   EventTrigger::OnEvent1<P2PPeerConnectionChannelObserver*,
                          std::allocator<P2PPeerConnectionChannelObserver*>,
                          void (owt::p2p::P2PPeerConnectionChannelObserver::*)(
@@ -704,6 +729,7 @@ void P2PPeerConnectionChannel::OnAddStream(
 }
 void P2PPeerConnectionChannel::OnRemoveStream(
     webrtc::scoped_refptr<MediaStreamInterface> stream) {
+  encoded_audio_receivers_.RemoveStream(stream->id());
   if (remote_streams_.find(stream->id()) == remote_streams_.end()) {
     RTC_LOG(LS_WARNING) << "Remove an invalid stream.";
     RTC_DCHECK(false);
@@ -825,7 +851,12 @@ void P2PPeerConnectionChannel::OnIceCandidate(
 }
 void P2PPeerConnectionChannel::OnCreateSessionDescriptionSuccess(
     webrtc::SessionDescriptionInterface* desc) {
+  std::unique_ptr<webrtc::SessionDescriptionInterface> original(desc);
   RTC_LOG(LS_INFO) << "Create sdp success.";
+  if (!SelectAudioFormats(*desc, false)) {
+    OnSetLocalSessionDescriptionFailure("No compatible audio format for this track.");
+    return;
+  }
   scoped_refptr<FunctionalSetSessionDescriptionObserver> observer =
       FunctionalSetSessionDescriptionObserver::Create(
           std::bind(
@@ -839,11 +870,6 @@ void P2PPeerConnectionChannel::OnCreateSessionDescriptionSuccess(
     RTC_LOG(LS_ERROR) << "Error parsing local description.";
     RTC_DCHECK(false);
   }
-  std::vector<AudioCodec> audio_codecs;
-  for (auto& audio_enc_param : configuration_.audio) {
-    audio_codecs.push_back(audio_enc_param.codec.name);
-  }
-  sdp_string = SdpUtils::SetPreferAudioCodecs(sdp_string, audio_codecs);
   std::vector<VideoCodec> video_codecs;
   for (auto& video_enc_param : configuration_.video) {
     video_codecs.push_back(video_enc_param.codec.name);
@@ -880,6 +906,7 @@ void P2PPeerConnectionChannel::OnCreateSessionDescriptionFailure(
 }
 void P2PPeerConnectionChannel::OnSetLocalSessionDescriptionSuccess() {
   RTC_LOG(LS_INFO) << "Set local sdp success.";
+  CompleteEncodedPublications();
   {
     std::lock_guard<std::mutex> lock(is_creating_offer_mutex_);
     if (is_creating_offer_) {
@@ -925,6 +952,88 @@ void P2PPeerConnectionChannel::OnSetLocalSessionDescriptionFailure(
 }
 void P2PPeerConnectionChannel::OnSetRemoteSessionDescriptionSuccess() {
   PeerConnectionChannel::OnSetRemoteSessionDescriptionSuccess();
+  std::vector<std::string> rejected;
+  {
+    std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
+    rejected.swap(rejected_encoded_streams_);
+  }
+  for (const auto& id : rejected) {
+    RemoveEncodedAudioSender(id);
+    FailEncodedPublication(id, "Remote peer did not accept the encoded audio format.");
+  }
+  CompleteEncodedPublications();
+}
+
+bool P2PPeerConnectionChannel::SelectRemoteAudioFormats(
+    webrtc::SessionDescriptionInterface& description) {
+  std::vector<std::string> rejected;
+  if (!SelectAudioFormats(description, true, &rejected))
+    return false;
+  if (!rejected.empty()) {
+    std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
+    rejected_encoded_streams_.insert(rejected_encoded_streams_.end(), rejected.begin(),
+                                     rejected.end());
+  }
+  return true;
+}
+
+void P2PPeerConnectionChannel::FailEncodedPublication(
+    const std::string& stream_id, const std::string& reason) {
+  std::function<void(std::unique_ptr<Exception>)> failed;
+  {
+    std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
+    encoded_publish_callbacks_.erase(stream_id);
+    auto it = failure_callbacks_.find(stream_id);
+    if (it != failure_callbacks_.end()) {
+      failed = std::move(it->second);
+      failure_callbacks_.erase(it);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(published_streams_mutex_);
+    publishing_streams_.erase(stream_id);
+    published_streams_.erase(stream_id);
+  }
+  {
+    std::lock_guard<std::mutex> lock(local_stream_tracks_info_mutex_);
+    std::erase_if(local_stream_tracks_info_, [&](const auto& entry) {
+      return entry.second == stream_id;
+    });
+  }
+  if (failed) {
+    event_queue_->PostTask([failed, reason] {
+      failed(std::make_unique<Exception>(ExceptionType::kP2PClientInvalidArgument, reason));
+    });
+  }
+}
+
+void P2PPeerConnectionChannel::CompleteEncodedPublications() {
+  if (SignalingState() != webrtc::PeerConnectionInterface::kStable)
+    return;
+  for (const auto& transceiver : peer_connection_->GetTransceivers()) {
+    if (transceiver->media_type() != webrtc::MediaType::AUDIO ||
+        transceiver->current_direction() != webrtc::RtpTransceiverDirection::kSendOnly)
+      continue;
+    for (const auto& id : transceiver->sender()->stream_ids()) {
+      std::function<void()> accepted;
+      {
+        std::lock_guard<std::mutex> lock(failure_callbacks_mutex_);
+        auto it = encoded_publish_callbacks_.find(id);
+        if (it == encoded_publish_callbacks_.end())
+          continue;
+        accepted = std::move(it->second);
+        encoded_publish_callbacks_.erase(it);
+        failure_callbacks_.erase(id);
+      }
+      {
+        std::lock_guard<std::mutex> lock(published_streams_mutex_);
+        publishing_streams_.erase(id);
+        published_streams_.insert(id);
+      }
+      if (accepted)
+        event_queue_->PostTask([accepted] { accepted(); });
+    }
+  }
 }
 void P2PPeerConnectionChannel::OnSetRemoteSessionDescriptionFailure(
     const std::string& error) {
@@ -1189,15 +1298,30 @@ void P2PPeerConnectionChannel::DrainPendingStreams() {
       Json::Value track_sources;
       Json::Value stream_tracks;
       Json::Value stream_sources;
+      if (const auto* format = stream->EncodedAudioFormat()) {
+        const auto tracks = media_stream->GetAudioTracks();
+        if (tracks.size() != 1 ||
+            !AddEncodedAudioTransceiver(tracks.front(), media_stream->id(), *format)) {
+          FailEncodedPublication(media_stream->id(), "Encoded audio format is unavailable.");
+          continue;
+        }
+      }
+      bool audio_ok = true;
       for (const auto& track : media_stream->GetAudioTracks()) {
+        if (!stream->EncodedAudioFormat() && !AddPcmAudioTrack(track, media_stream->id())) {
+          FailEncodedPublication(media_stream->id(), "Cannot configure the microphone audio formats.");
+          audio_ok = false;
+          break;
+        }
         // Signaling.
         stream_tracks.append(track->id());
         stream_sources[kStreamAudioSourceKey] = audio_track_source;
         track_info[kTrackIdKey] = track->id();
         track_info[kTrackSourceKey] = audio_track_source;
         track_sources.append(track_info);
-        peer_connection_->AddTrack(track, {media_stream->id()});
       }
+      if (!audio_ok)
+        continue;
       for (const auto& track : media_stream->GetVideoTracks()) {
         // Signaling.
         stream_tracks.append(track->id());
@@ -1234,7 +1358,10 @@ void P2PPeerConnectionChannel::DrainPendingStreams() {
       webrtc::MediaStreamInterface* media_stream = stream->MediaStream();
       RTC_CHECK(peer_connection_);
       // TODO: Stop sender instead.
-      peer_connection_->RemoveStream(media_stream);
+      if (stream->EncodedAudioFormat())
+        RemoveEncodedAudioSender(media_stream->id());
+      else
+        peer_connection_->RemoveStream(media_stream);
       negotiation_needed = true;
     }
     pending_unpublish_streams_.clear();

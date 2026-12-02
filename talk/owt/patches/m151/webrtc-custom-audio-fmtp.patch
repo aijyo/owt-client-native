@@ -1,0 +1,101 @@
+diff --git a/media/BUILD.gn b/media/BUILD.gn
+--- a/media/BUILD.gn
++++ b/media/BUILD.gn
+@@ -293,6 +293,9 @@
+ }
+ 
+ rtc_library("codec") {
++  if (defined(build_with_owt) && build_with_owt) {
++    defines = [ "OWT_CUSTOM_AUDIO_FMTP" ]
++  }
+   sources = [
+     "base/codec.cc",
+     "base/codec.h",
+diff --git a/media/base/codec_comparators.cc b/media/base/codec_comparators.cc
+--- a/media/base/codec_comparators.cc
++++ b/media/base/codec_comparators.cc
+@@ -17,6 +17,7 @@
+ 
+ #include "absl/algorithm/container.h"
+ #include "absl/functional/any_invocable.h"
++#include "absl/strings/ascii.h"
+ #include "absl/strings/match.h"
+ #include "absl/strings/string_view.h"
+ #include "api/media_types.h"
+@@ -36,6 +37,40 @@
+ namespace webrtc {
+ 
+ namespace {
++
++#if defined(OWT_CUSTOM_AUDIO_FMTP)
++// OWT applications can register distinct wire formats with the same encoding
++// name, clock rate and channels (for example, different neural model versions).
++// Keep the upstream rules for all M151 builtin codecs and RTP auxiliaries.
++bool UsesCustomAudioFmtp(absl::string_view name) {
++  for (absl::string_view builtin : {
++           "opus", "multiopus", "PCMU", "PCMA", "G722", "L16", "CN",
++           "telephone-event", "red", "rtx", "ulpfec", "flexfec-03"}) {
++    if (absl::EqualsIgnoreCase(name, builtin))
++      return false;
++  }
++  return true;
++}
++
++std::optional<CodecParameterMap> AudioWireParameters(
++    const CodecParameterMap& parameters) {
++  CodecParameterMap normalized;
++  for (const auto& [key, value] : parameters) {
++    if (!normalized.emplace(absl::AsciiStrToLower(key), value).second)
++      return std::nullopt;
++  }
++  // Packet timing is negotiated separately from the payload format.
++  for (const char* timing : {"ptime", "minptime", "maxptime"})
++    normalized.erase(timing);
++  return normalized;
++}
++
++bool SameAudioWireParameters(const CodecParameterMap& lhs,
++                             const CodecParameterMap& rhs) {
++  auto left = AudioWireParameters(lhs);
++  return left && left == AudioWireParameters(rhs);
++}
++#endif
+ 
+ // TODO(bugs.webrtc.org/15847): remove code duplication of IsSameCodecSpecific
+ // in api/video_codecs/sdp_video_format.cc
+@@ -304,6 +339,11 @@
+   auto matches_type_specific = [&]() {
+     switch (left_codec.type) {
+       case Codec::Type::kAudio:
++#if defined(OWT_CUSTOM_AUDIO_FMTP)
++        if (UsesCustomAudioFmtp(left_codec.name) &&
++            !SameAudioWireParameters(left_codec.params, right_codec.params))
++          return false;
++#endif
+         // If a nonzero bitrate is specified, it must match the
+         // actual bitrate, unless the codec is VBR (0), where we just force the
+         // supplied value. The number of channels must match exactly, with the
+@@ -365,6 +405,11 @@
+     return false;
+   }
+ 
++#if defined(OWT_CUSTOM_AUDIO_FMTP)
++  if (rtp_codec.kind == MediaType::AUDIO && UsesCustomAudioFmtp(rtp_codec.name))
++    return SameAudioWireParameters(codec.params, rtp_codec.parameters);
++#endif
++
+   // audio/RED should ignore the parameters which specify payload types so
+   // can not be compared.
+   if (rtp_codec.kind == MediaType::AUDIO &&
+@@ -386,6 +431,11 @@
+       rtp_codec.clock_rate != rtp_codec2.clock_rate) {
+     return false;
+   }
++
++#if defined(OWT_CUSTOM_AUDIO_FMTP)
++  if (rtp_codec.kind == MediaType::AUDIO && UsesCustomAudioFmtp(rtp_codec.name))
++    return SameAudioWireParameters(codec.params, rtp_codec.parameters);
++#endif
+ 
+   CodecParameterMap params1 =
+       InsertDefaultParams(rtp_codec.name, rtp_codec.parameters);

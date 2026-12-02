@@ -5,7 +5,10 @@
 #include <sstream>
 #include <vector>
 #include <unordered_map>
+#include "absl/strings/match.h"
+#include "talk/owt/sdk/base/customizedaudiocodecfactory.h"
 #include "talk/owt/sdk/base/sdputils.h"
+#include "webrtc/pc/session_description.h"
 #include "webrtc/rtc_base/logging.h"
 using namespace webrtc;
 namespace owt {
@@ -23,6 +26,114 @@ static const std::unordered_map<VideoCodec, const std::string, EnumClassHash>
                          {VideoCodec::kH264, "H264"},
                          {VideoCodec::kH265, "H265"},
                          {VideoCodec::kAv1, "AV1"}};
+
+namespace {
+AudioCodecFormat AudioFormat(const webrtc::Codec& codec) {
+  return {codec.name, codec.clockrate, static_cast<int>(codec.channels ? codec.channels : 1),
+          {codec.params.begin(), codec.params.end()}};
+}
+
+bool IsBuiltinAudioPayload(const std::string& name) {
+  // Public OWT enum values also include legacy formats absent from M151.
+  for (const char* builtin : {"opus", "multiopus", "PCMU", "PCMA", "G722", "L16"}) {
+    if (absl::EqualsIgnoreCase(name, builtin))
+      return true;
+  }
+  return false;
+}
+}  // namespace
+
+bool SdpUtils::MatchesAudioFormat(const AudioCodecFormat& requested,
+                                  const AudioCodecFormat& offered) {
+  if (!IsBuiltinAudioPayload(requested.name))
+    return AudioCodecFormatsMatch(requested, offered);
+  // Standard codecs negotiate optional parameters (e.g. Opus FEC). An
+  // external source can constrain the particular parameters it produces.
+  if (!absl::EqualsIgnoreCase(requested.name, offered.name) ||
+      requested.clock_rate != offered.clock_rate ||
+      requested.channels != offered.channels)
+    return false;
+  return std::all_of(requested.parameters.begin(), requested.parameters.end(),
+                     [&](const auto& required) {
+    return std::any_of(offered.parameters.begin(), offered.parameters.end(),
+                       [&](const auto& parameter) {
+      return absl::EqualsIgnoreCase(parameter.first, required.first) &&
+             parameter.second == required.second;
+    });
+  });
+}
+
+bool SdpUtils::SelectAudioFormats(webrtc::AudioContentDescription& audio,
+                                  const std::vector<AudioEncodingParameters>& preferences,
+                                  const AudioCodecFormat* required,
+                                  bool remote,
+                                  const CustomizedAudioCodecRegistry& registry) {
+  const auto send_formats = registry.Formats(true);
+  const auto receive_formats = registry.Formats(false);
+  auto is_registered_name = [](const auto& formats, const std::string& name) {
+    return std::any_of(formats.begin(), formats.end(), [&](const auto& format) {
+      return absl::EqualsIgnoreCase(format.name, name);
+    });
+  };
+  const bool has_named_preference = std::any_of(preferences.begin(), preferences.end(),
+      [](const auto& p) { return !p.codec.format.name.empty(); });
+  const bool filter_preferences = !preferences.empty() && (!remote || has_named_preference);
+  if (!required && !filter_preferences && send_formats.empty() && receive_formats.empty())
+    return true;
+
+  std::vector<webrtc::Codec> eligible;
+  for (const auto& codec : audio.codecs()) {
+    const auto offered = AudioFormat(codec);
+    if (required && !MatchesAudioFormat(*required, offered))
+      continue;
+    using Direction = webrtc::RtpTransceiverDirection;
+    const bool local_sends = remote ? audio.direction() == Direction::kRecvOnly
+                                    : audio.direction() == Direction::kSendOnly ||
+                                          audio.direction() == Direction::kSendRecv;
+    if (!required && local_sends && is_registered_name(send_formats, codec.name) &&
+        !registry.CanEncodePcm(offered))
+      continue;
+    if (remote && !IsBuiltinAudioPayload(codec.name) &&
+        (is_registered_name(send_formats, codec.name) ||
+                   is_registered_name(receive_formats, codec.name))) {
+      const bool can_send = audio.direction() != Direction::kSendOnly &&
+                            registry.Supports(offered, true);
+      const bool can_receive = audio.direction() != Direction::kRecvOnly &&
+                               registry.Supports(offered, false);
+      if (required ? !can_send : !(can_send || can_receive))
+        continue;
+    }
+    eligible.push_back(codec);
+  }
+  if (!required && filter_preferences) {
+    std::vector<webrtc::Codec> ordered;
+    for (const auto& option : preferences) {
+      for (const auto& codec : eligible) {
+        const auto& wanted = option.codec;
+        if (wanted.format.name.empty()) {
+          auto legacy = audio_codec_names.find(wanted.name);
+          if (legacy == audio_codec_names.end() ||
+              !absl::EqualsIgnoreCase(legacy->second, codec.name))
+            continue;
+        } else if (!MatchesAudioFormat(wanted.format, AudioFormat(codec))) {
+          continue;
+        }
+        if (std::none_of(ordered.begin(), ordered.end(), [&](const auto& other) {
+              return other.id == codec.id;
+            }))
+          ordered.push_back(codec);
+      }
+    }
+    eligible = std::move(ordered);
+  }
+  if (std::none_of(eligible.begin(), eligible.end(), [](const auto& codec) {
+        return codec.IsMediaCodec() && !absl::EqualsIgnoreCase(codec.name, "telephone-event");
+      }))
+    return false;
+  audio.set_codecs(eligible);
+  return true;
+}
+
 std::string SdpUtils::SetPreferAudioCodecs(const std::string& original_sdp,
                                           std::vector<AudioCodec>& codec) {
   std::string cur_sdp(original_sdp);
@@ -56,7 +167,20 @@ std::string SdpUtils::SetPreferVideoCodecs(const std::string& original_sdp,
     }
     codec_names.push_back(codec_it->second);
   }
-  cur_sdp = SdpUtils::SetPreferCodecs(cur_sdp, codec_names, false, qos_mode);
+  // Payload types are scoped to a media section. A video preference must not
+  // remove a custom audio rtpmap/fmtp that happens to use the same number.
+  size_t pos = 0;
+  while ((pos = cur_sdp.find("m=video ", pos)) != std::string::npos) {
+    if (pos != 0 && cur_sdp[pos - 1] != '\n') {
+      ++pos;
+      continue;
+    }
+    size_t next = cur_sdp.find("\nm=", pos);
+    size_t length = next == std::string::npos ? cur_sdp.size() - pos : next + 1 - pos;
+    auto section = SetPreferCodecs(cur_sdp.substr(pos, length), codec_names, false, qos_mode);
+    cur_sdp.replace(pos, length, section);
+    pos += section.size();
+  }
   return cur_sdp;
 }
 

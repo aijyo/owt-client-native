@@ -6,11 +6,23 @@
 #include <string>
 #include <vector>
 #include "talk/owt/sdk/include/cpp/owt/base/commontypes.h"
+namespace webrtc {
+class AudioContentDescription;
+}
 namespace owt {
 namespace base {
+class CustomizedAudioCodecRegistry;
 /// This class provides utilities for SDP parsing and modification
 class SdpUtils {
  public:
+  // Filter only this MID. Unknown audio formats carry wire-specific fmtp.
+  static bool SelectAudioFormats(webrtc::AudioContentDescription& audio,
+                                 const std::vector<AudioEncodingParameters>& preferences,
+                                 const AudioCodecFormat* required,
+                                 bool remote,
+                                 const CustomizedAudioCodecRegistry& registry);
+  static bool MatchesAudioFormat(const AudioCodecFormat& requested,
+                                 const AudioCodecFormat& offered);
   static std::string SetPreferAudioCodecs(const std::string& sdp,
                                          std::vector<AudioCodec>& codec);
   static std::string SetPreferVideoCodecs(const std::string& sdp,

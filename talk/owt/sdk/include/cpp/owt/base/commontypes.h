@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #ifndef OWT_BASE_COMMONTYPES_H_
 #define OWT_BASE_COMMONTYPES_H_
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -79,6 +80,15 @@ struct OWT_EXPORT VideoTrackCapabilities {
   int32_t frameRate;
 };
 
+/// An RTP audio payload format. The clock rate is in RTP ticks per second.
+/// Parameters contain the format's negotiated SDP fmtp key/value pairs.
+struct OWT_EXPORT AudioCodecFormat {
+  std::string name;
+  int clock_rate = 0;
+  int channels = 0;
+  std::map<std::string, std::string> parameters;
+};
+
 /// Audio codec parameters for an audio track.
 struct OWT_EXPORT AudioCodecParameters {
   /// Construct an instance of AudioCodecParameters with default param.
@@ -92,9 +102,17 @@ struct OWT_EXPORT AudioCodecParameters {
       : name(codec_name),
         channel_count(channel_count),
         clock_rate(clock_rate) {}
+  /// Select a registered payload format, including its wire-format parameters.
+  explicit AudioCodecParameters(const AudioCodecFormat& audio_format)
+      : name(AudioCodec::kUnknown),
+        channel_count(audio_format.channels > 0 ? audio_format.channels : 0),
+        clock_rate(audio_format.clock_rate > 0 ? audio_format.clock_rate : 0),
+        format(audio_format) {}
   AudioCodec name;
   unsigned long channel_count;
   unsigned long clock_rate;
+  /// A nonempty name takes precedence over the legacy codec enum.
+  AudioCodecFormat format;
 };
 
 /// RTP endoding settings for a stream

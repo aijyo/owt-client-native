@@ -12,6 +12,7 @@
 
 #include "talk/owt/sdk/base/customizedframescapturer.h"
 #include "talk/owt/sdk/base/webrtcaudiorendererimpl.h"
+#include "talk/owt/sdk/base/encodedaudioreceiver.h"
 #include "talk/owt/sdk/base/webrtcvideorendererimpl.h"
 #include "talk/owt/sdk/include/cpp/owt/base/framegeneratorinterface.h"
 
@@ -703,9 +704,42 @@ LocalStream::LocalStream(
 }
 #endif
 
+LocalStream::LocalStream(std::shared_ptr<EncodedAudioStreamProvider> provider,
+                         webrtc::VideoTrackSourceInterface* video_source)
+    : encoded_audio_provider_(std::move(provider)) {
+  auto* factory = PeerConnectionDependencyFactory::Get();
+  auto stream = factory->CreateLocalMediaStream(
+      "MediaStream-" + webrtc::CreateRandomUuid());
+  auto track = factory->CreateLocalAudioTrack(
+      "AudioTrack-" + webrtc::CreateRandomUuid(),
+      encoded_audio_provider_->Source());
+  if (!stream || !track || !stream->AddTrack(track))
+    return;
+  if (video_source) {
+    auto video = factory->CreateLocalVideoTrack(
+        "VideoTrack-" + webrtc::CreateRandomUuid(), video_source);
+    if (!video || !stream->AddTrack(video))
+      return;
+    has_video_ = true;
+  }
+  Id(stream->id());
+  has_audio_ = true;
+  MediaStream(stream.get());
+}
+
+std::shared_ptr<LocalStream> LocalStream::Create(
+    std::shared_ptr<EncodedAudioStreamProvider> provider,
+    webrtc::VideoTrackSourceInterface* video_source) {
+  if (!provider)
+    return nullptr;
+  std::shared_ptr<LocalStream> stream(
+      new LocalStream(std::move(provider), video_source));
+  return stream->AudioEnabled() ? stream : nullptr;
+}
+
 RemoteStream::RemoteStream(MediaStreamInterface* media_stream,
                            const std::string& from)
-    : origin_(from) {
+    : origin_(from), encoded_audio_observation_(std::make_shared<EncodedAudioObservation>()) {
   RTC_CHECK(media_stream);
   Id(media_stream->id());
   media_stream_ = media_stream;
@@ -719,6 +753,7 @@ RemoteStream::RemoteStream(
     const owt::base::PublicationSettings& publication_settings)
     : Stream(id),
       origin_(from),
+      encoded_audio_observation_(std::make_shared<EncodedAudioObservation>()),
       subscription_capabilities_(subscription_capabilities),
       publication_settings_(publication_settings) {}
 
@@ -728,7 +763,16 @@ std::string RemoteStream::Origin() {
 
 RemoteStream::RemoteStream(const std::string& id, const std::string& from)
     :Stream(id),
-     origin_(from) {
+     origin_(from), encoded_audio_observation_(std::make_shared<EncodedAudioObservation>()) {
+}
+
+void RemoteStream::AttachEncodedAudioFrameObserver(
+    std::shared_ptr<EncodedAudioFrameObserver> observer) {
+  encoded_audio_observation_->Attach(std::move(observer));
+}
+
+void RemoteStream::DetachEncodedAudioFrameObserver() {
+  encoded_audio_observation_->Attach(nullptr);
 }
 
 void RemoteStream::MediaStream(MediaStreamInterface* media_stream) {

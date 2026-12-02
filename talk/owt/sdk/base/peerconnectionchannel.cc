@@ -2,8 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 #include "talk/owt/sdk/base/peerconnectionchannel.h"
+#include <algorithm>
 #include <vector>
+#include "absl/strings/match.h"
+#include "talk/owt/sdk/base/customizedaudiocodecfactory.h"
+#include "talk/owt/sdk/base/mediautils.h"
 #include "talk/owt/sdk/base/sdputils.h"
+#include "webrtc/pc/session_description.h"
 #include "webrtc/api/peer_connection_interface.h"
 #include "webrtc/rtc_base/logging.h"
 #include "webrtc/rtc_base/thread.h"
@@ -11,6 +16,13 @@
 using namespace webrtc;
 namespace owt {
 namespace base {
+namespace {
+AudioCodecFormat AudioFormat(const webrtc::RtpCodecCapability& capability) {
+  return {capability.name, capability.clock_rate.value_or(0),
+          capability.num_channels.value_or(1),
+          {capability.parameters.begin(), capability.parameters.end()}};
+}
+}  // namespace
 PeerConnectionChannel::PeerConnectionChannel(
     PeerConnectionChannelConfiguration configuration)
     : configuration_(configuration),
@@ -46,6 +58,164 @@ bool PeerConnectionChannel::InitializePeerConnection() {
   RTC_CHECK(peer_connection_);
   return true;
 }
+bool PeerConnectionChannel::AddEncodedAudioTransceiver(
+    webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
+    const std::string& stream_id, const AudioCodecFormat& format) {
+  std::vector<webrtc::RtpCodecCapability> codecs;
+  for (const auto& capability : factory_->GetAudioSenderCapabilities().codecs) {
+    if (SdpUtils::MatchesAudioFormat(format, AudioFormat(capability)))
+      codecs.push_back(capability);
+  }
+  if (codecs.empty())
+    return false;
+  webrtc::RtpTransceiverInit init;
+  init.direction = webrtc::RtpTransceiverDirection::kSendOnly;
+  init.stream_ids.push_back(stream_id);
+  auto result = peer_connection_->AddTransceiver(track, init);
+  if (!result.ok())
+    return false;
+  if (!result.value()->SetCodecPreferences(codecs).ok()) {
+    result.value()->StopStandard();
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(encoded_audio_mutex_);
+  encoded_audio_tracks_[track->id()] = format;
+  return true;
+}
+
+bool PeerConnectionChannel::CanPublishPcmAudio() const {
+  if (std::none_of(configuration_.audio.begin(), configuration_.audio.end(),
+                   [](const auto& p) { return !p.codec.format.name.empty(); }))
+    return true;
+  const auto codecs = factory_->GetAudioSenderCapabilities().codecs;
+  for (const auto& option : configuration_.audio) {
+    if (!option.codec.format.name.empty() && !CanEncodeAudioPcm(option.codec.format))
+      continue;
+    for (const auto& capability : codecs) {
+      const auto available = AudioFormat(capability);
+      const auto& desired = option.codec;
+      bool matches = desired.format.name.empty()
+          ? desired.name != AudioCodec::kUnknown &&
+                desired.name == MediaUtils::GetAudioCodecFromString(available.name)
+          : SdpUtils::MatchesAudioFormat(desired.format, available);
+      if (matches && CanEncodeAudioPcm(available))
+        return true;
+    }
+  }
+  return false;
+}
+
+bool PeerConnectionChannel::AddPcmAudioTrack(
+    webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
+    const std::string& stream_id) {
+  auto added = peer_connection_->AddTrack(track, {stream_id});
+  if (!added.ok())
+    return false;
+  if (GetCustomizedAudioCodecFormats(true).empty())
+    return true;
+  for (const auto& transceiver : peer_connection_->GetTransceivers()) {
+    if (transceiver->sender() == added.value() &&
+        ConfigurePcmAudioTransceiver(*transceiver))
+      return true;
+  }
+  peer_connection_->RemoveTrackOrError(added.value());
+  return false;
+}
+
+bool PeerConnectionChannel::ConfigurePcmAudioTransceiver(
+    webrtc::RtpTransceiverInterface& transceiver) {
+  const auto registered = GetCustomizedAudioCodecFormats(true);
+  if (registered.empty())
+    return true;
+  auto codecs = factory_->GetAudioSenderCapabilities().codecs;
+  const auto removed = std::erase_if(codecs, [&](const auto& capability) {
+    if (std::none_of(registered.begin(), registered.end(), [&](const auto& format) {
+          return absl::EqualsIgnoreCase(format.name, capability.name);
+        }))
+      return false;
+    return !CanEncodeAudioPcm(AudioFormat(capability));
+  });
+  return removed == 0 || (!codecs.empty() && transceiver.SetCodecPreferences(codecs).ok());
+}
+
+bool PeerConnectionChannel::SelectAudioFormats(
+    webrtc::SessionDescriptionInterface& description, bool remote,
+    std::vector<std::string>* rejected_streams) {
+  std::map<std::string, AudioCodecFormat> by_track;
+  {
+    std::lock_guard<std::mutex> lock(encoded_audio_mutex_);
+    by_track = encoded_audio_tracks_;
+  }
+  std::map<std::string, AudioCodecFormat> by_mid;
+  std::map<std::string, std::string> stream_by_mid;
+  if (!by_track.empty()) {
+    for (const auto& transceiver : peer_connection_->GetTransceivers()) {
+      auto track = transceiver->sender()->track();
+      auto mid = transceiver->mid();
+      if (track && mid) {
+        auto it = by_track.find(track->id());
+        if (it != by_track.end()) {
+          by_mid.emplace(*mid, it->second);
+          const auto ids = transceiver->sender()->stream_ids();
+          if (!ids.empty())
+            stream_by_mid.emplace(*mid, ids.front());
+        }
+      }
+    }
+  }
+  for (auto& content : description.description()->contents()) {
+    auto* audio = content.media_description()->as_audio();
+    if (!audio)
+      continue;
+    const AudioCodecFormat* required = nullptr;
+    auto bound = by_mid.find(content.mid());
+    if (bound != by_mid.end()) {
+      required = &bound->second;
+    } else if (!remote) {
+      // The initial local offer contains the track MSID before the transceiver
+      // has a MID. Later descriptions and remote answers can use the MID.
+      for (const auto& stream : audio->streams()) {
+        auto it = by_track.find(stream.id);
+        if (it != by_track.end())
+          required = &it->second;
+      }
+    }
+    const bool inactive = content.rejected ||
+        audio->direction() == webrtc::RtpTransceiverDirection::kInactive;
+    if (inactive && !(required && remote))
+      continue;
+    if (!inactive && SdpUtils::SelectAudioFormats(*audio, configuration_.audio, required, remote,
+                                                 GetCustomizedAudioCodecRegistry()))
+      continue;
+    auto stream = stream_by_mid.find(content.mid());
+    if (!remote || !rejected_streams || (!required && description.GetType() != webrtc::SdpType::kOffer))
+      return false;
+    // A rejected remote audio section must not terminate other publications
+    // on the same P2P connection. The answer to an offer rejects this MID.
+    content.rejected = true;
+    audio->set_direction(webrtc::RtpTransceiverDirection::kInactive);
+    if (stream != stream_by_mid.end())
+      rejected_streams->push_back(stream->second);
+  }
+  return true;
+}
+
+void PeerConnectionChannel::RemoveEncodedAudioSender(const std::string& stream_id) {
+  for (const auto& transceiver : peer_connection_->GetTransceivers()) {
+    auto sender = transceiver->sender();
+    auto track = sender->track();
+    auto streams = sender->stream_ids();
+    if (!track || std::find(streams.begin(), streams.end(), stream_id) == streams.end())
+      continue;
+    {
+      std::lock_guard<std::mutex> lock(encoded_audio_mutex_);
+      encoded_audio_tracks_.erase(track->id());
+    }
+    peer_connection_->RemoveTrackOrError(sender);
+    transceiver->StopStandard();
+  }
+}
+
 void PeerConnectionChannel::ApplyBitrateSettings() {
   RTC_CHECK(peer_connection_);
   std::vector<webrtc::scoped_refptr<webrtc::RtpSenderInterface>> senders =
@@ -152,6 +322,20 @@ void PeerConnectionChannel::OnIceCandidate(
 // M151: OnIceCandidatesRemoved was removed from PeerConnectionObserver.
 void PeerConnectionChannel::OnSignalingChange(
     webrtc::PeerConnectionInterface::SignalingState new_state) {}
+void PeerConnectionChannel::OnAddTrack(
+    webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver,
+    const std::vector<webrtc::scoped_refptr<MediaStreamInterface>>& streams) {
+  std::vector<std::string> ids;
+  for (const auto& stream : streams)
+    ids.push_back(stream->id());
+  encoded_audio_receivers_.Update(receiver, ids);
+}
+
+void PeerConnectionChannel::OnRemoveTrack(
+    webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver) {
+  encoded_audio_receivers_.Update(receiver, {});
+}
+
 void PeerConnectionChannel::OnAddStream(
     webrtc::scoped_refptr<MediaStreamInterface> stream) {}
 void PeerConnectionChannel::OnRemoveStream(

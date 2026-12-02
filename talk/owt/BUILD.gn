@@ -135,11 +135,17 @@ static_library("owt_sdk_base") {
     "sdk/base/cursorutils.cc",
     "sdk/base/customizedaudiocapturer.cc",
     "sdk/base/customizedaudiocapturer.h",
+    "sdk/base/customizedaudiocodecfactory.cc",
+    "sdk/base/customizedaudiocodecfactory.h",
     "sdk/base/customizedaudiodevicemodule.cc",
     "sdk/base/customizedaudiodevicemodule.h",
     "sdk/base/customizedoutputaudiodevicemodule.cc",
     "sdk/base/customizedoutputaudiodevicemodule.h",
     "sdk/base/deviceutils.cc",
+    "sdk/base/encodedaudioreceiver.cc",
+    "sdk/base/encodedaudioreceiver.h",
+    "sdk/base/encodedaudiosource.h",
+    "sdk/base/encodedaudiostreamprovider.cc",
     "sdk/base/encodedstreamproviderwrapper.cc",
     "sdk/base/encodedstreamproviderwrapper.h",
     "sdk/base/encodedvideoencoderfactory.cc",
@@ -171,10 +177,13 @@ static_library("owt_sdk_base") {
     "sdk/base/vcmcapturer.h",
     "sdk/base/webrtcaudiorendererimpl.cc",
     "sdk/base/webrtcaudiorendererimpl.h",
+    "sdk/include/cpp/owt/base/audiocodecinterface.h",
     "sdk/include/cpp/owt/base/audioplayerinterface.h",
     "sdk/include/cpp/owt/base/clientconfiguration.h",
     "sdk/include/cpp/owt/base/connectionstats.h",
     "sdk/include/cpp/owt/base/deviceutils.h",
+    "sdk/include/cpp/owt/base/encodedaudioframeobserver.h",
+    "sdk/include/cpp/owt/base/encodedaudiostreamprovider.h",
     "sdk/include/cpp/owt/base/exception.h",
     "sdk/include/cpp/owt/base/framegeneratorinterface.h",
     "sdk/include/cpp/owt/base/localcamerastreamparameters.h",
@@ -653,6 +662,9 @@ if (owt_include_tests) {
   test("owt_unittests") {
     testonly = true
     sources = [
+      "sdk/base/audioformat_signaling_unittest.cc",
+      "sdk/base/customizedaudiocodecfactory_unittest.cc",
+      "sdk/base/encodedaudiosource_unittest.cc",
       "sdk/base/mediautils_unittest.cc",
       # Runtime checks for the paths rewritten during the M151 port.
       "sdk/test/m151_port_smoketest.cc",
@@ -670,6 +682,11 @@ if (owt_include_tests) {
     ]
     libs = []
     if (is_win) {
+      sources += [
+        "sdk/p2p/tests/encoded_audio_loopback_unittest.cc",
+        "sdk/p2p/tests/fake_signaling_channel.cc",
+      ]
+      deps += [ ":owt_sdk_p2p" ]
       libs += [
         "amstrmid.lib",
         "d3d9.lib",

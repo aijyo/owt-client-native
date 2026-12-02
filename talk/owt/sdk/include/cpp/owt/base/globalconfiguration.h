@@ -5,6 +5,7 @@
 #define OWT_BASE_GLOBALCONFIGURATION_H_
 
 #include <memory>
+#include "owt/base/audiocodecinterface.h"
 #include "owt/base/framegeneratorinterface.h"
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
 #include "owt/base/videodecoderinterface.h"
@@ -79,6 +80,16 @@ class OWT_EXPORT GlobalConfiguration {
   friend class MSDKVideoEncoder;
 
  public:
+  /// Register a prototype before the first OWT peer connection factory is
+  /// created. Each WebRTC encoder gets its own copy. Returns false for an
+  /// invalid, duplicate or late registration.
+  static bool SetCustomizedAudioEncoderEnabled(
+      const AudioCodecSettings& settings,
+      std::unique_ptr<AudioEncoderInterface> encoder);
+  /// Register the receive side independently, before factory creation.
+  static bool SetCustomizedAudioDecoderEnabled(
+      const AudioCodecSettings& settings,
+      std::unique_ptr<AudioDecoderInterface> decoder);
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   /**
   @brief This function sets hardware acceleration is enabled for video decoding.

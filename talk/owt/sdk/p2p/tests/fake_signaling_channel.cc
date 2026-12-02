@@ -4,7 +4,12 @@
 
 #include "talk/owt/sdk/p2p/tests/fake_signaling_channel.h"
 #include "third_party/webrtc/rtc_base/checks.h"
+#include "third_party/webrtc/rtc_base/event.h"
 #include "third_party/webrtc/rtc_base/logging.h"
+
+#ifdef SendMessage
+#undef SendMessage
+#endif
 
 namespace owt {
 namespace p2p {
@@ -17,6 +22,16 @@ void FakeSignalingChannel::AddObserver(
   } else {
     client2_ = &observer;
   }
+}
+
+void FakeSignalingChannel::RemoveObserver(P2PSignalingChannelObserver& observer) {
+  webrtc::Event drained;
+  task_queue_->PostTask([this, &observer, &drained] {
+    if (client1_ == &observer) client1_ = nullptr;
+    if (client2_ == &observer) client2_ = nullptr;
+    drained.Set();
+  });
+  drained.Wait(webrtc::Event::kForever);
 }
 
 void FakeSignalingChannel::Connect(
@@ -47,9 +62,9 @@ void FakeSignalingChannel::SendMessage(
     std::function<void()> on_success,
     std::function<void(std::unique_ptr<owt::base::Exception>)> on_failure) {
   task_queue_->PostTask([this, message, target_id] {
-    if (target_id == "client1") {
+    if (target_id == "client1" && client1_) {
       client1_->OnSignalingMessage(message, "client2");
-    } else {
+    } else if (target_id == "client2" && client2_) {
       client2_->OnSignalingMessage(message, "client1");
     }
   });

@@ -14,7 +14,9 @@
 #include "owt/base/macros.h"
 #include "owt/base/options.h"
 #include "owt/base/videoencoderinterface.h"
+#include "owt/base/encodedaudiostreamprovider.h"
 #include "owt/base/audioplayerinterface.h"
+#include "owt/base/encodedaudioframeobserver.h"
 #ifdef OWT_ENABLE_QUIC
 #include "owt/quic/web_transport_stream_interface.h"
 #endif
@@ -37,6 +39,7 @@ class P2PPeerConnectionChannel;
 }
 namespace base {
 class MediaConstraintsImpl;
+class EncodedAudioObservation;
 class CustomizedFramesCapturer;
 class BasicDesktopCapturer;
 class VideoFrameGeneratorInterface;
@@ -373,11 +376,20 @@ class OWT_EXPORT LocalStream : public Stream {
       std::shared_ptr<LocalDesktopStreamParameters> parameters,
       std::unique_ptr<LocalScreenStreamObserver> observer);
 #endif
+  /// Create a pre-encoded audio stream with an optional local video source.
+  static std::shared_ptr<LocalStream> Create(
+      std::shared_ptr<EncodedAudioStreamProvider> provider,
+      webrtc::VideoTrackSourceInterface* video_source = nullptr);
+  const AudioCodecFormat* EncodedAudioFormat() const {
+    return encoded_audio_provider_ ? &encoded_audio_provider_->Format() : nullptr;
+  }
   virtual bool AudioEnabled() const { return has_audio_; }
   virtual bool VideoEnabled() const { return has_video_; }
   virtual bool DataEnabled() const { return has_data_; }
 
  protected:
+  LocalStream(std::shared_ptr<EncodedAudioStreamProvider> provider,
+              webrtc::VideoTrackSourceInterface* video_source);
   explicit LocalStream(const LocalCameraStreamParameters& parameters,
                        int& error_code);
   explicit LocalStream(const bool is_audio_enabled,
@@ -399,6 +411,7 @@ class OWT_EXPORT LocalStream : public Stream {
   explicit LocalStream(std::shared_ptr<owt::base::QuicStream> stream);
 #endif
  private:
+  std::shared_ptr<EncodedAudioStreamProvider> encoded_audio_provider_;
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   bool encoded_ = false;
 #endif
@@ -453,6 +466,11 @@ class OWT_EXPORT RemoteStream : public Stream {
   /// Return the remote user ID, indicates who published this stream.
   /// If it's mixed stream, origin will be "mcu".
   std::string Origin();
+  /// Observe incoming audio RTP payloads in addition to ordinary playback.
+  /// May be attached before subscription. Replaces any previous observer.
+  void AttachEncodedAudioFrameObserver(std::shared_ptr<EncodedAudioFrameObserver> observer);
+  /// A callback already in progress may finish after detachment.
+  void DetachEncodedAudioFrameObserver();
   using Stream::Attributes;
   /// Get the subscription capabilities on the stream.
   SubscriptionCapabilities Capabilities() { return subscription_capabilities_; }
@@ -479,6 +497,7 @@ class OWT_EXPORT RemoteStream : public Stream {
 
  private:
   std::string origin_;
+  std::shared_ptr<EncodedAudioObservation> encoded_audio_observation_;
   bool has_audio_ = false;
   bool has_video_ = false;
   bool has_data_ = false;

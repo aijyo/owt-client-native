@@ -6,6 +6,7 @@
 #include <map>
 #include <string>
 #include <optional>
+#include "absl/strings/match.h"
 #include "talk/owt/sdk/include/cpp/owt/base/globalconfiguration.h"
 #include "webrtc/common_video/h264/h264_common.h"
 // M151: PrefixParser is vendored into OWT -- it was an
@@ -68,11 +69,13 @@ std::string MediaUtils::GetResolutionName(const Resolution& resolution) {
 }
 
 AudioCodec MediaUtils::GetAudioCodecFromString(const std::string& codec_name) {
-  auto it = audio_codec_names.find(codec_name);
+  auto it = std::find_if(audio_codec_names.begin(), audio_codec_names.end(),
+                         [&](const auto& entry) {
+                           return absl::EqualsIgnoreCase(entry.first, codec_name);
+                         });
   if (it != audio_codec_names.end()) {
     return it->second;
   }
-  RTC_DCHECK_NOTREACHED();
   return AudioCodec::kUnknown;
 }
 VideoCodec MediaUtils::GetVideoCodecFromString(const std::string& codec_name) {

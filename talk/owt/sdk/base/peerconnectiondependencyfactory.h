@@ -62,6 +62,9 @@ class PeerConnectionDependencyFactory : public webrtc::RefCountInterface {
   // Returns |signaling_thread_| for testing.
   webrtc::Thread* SignalingThreadForTesting();
   ~PeerConnectionDependencyFactory() override;
+  webrtc::RtpCapabilities GetAudioSenderCapabilities() {
+    return GetPeerConnectionFactory()->GetRtpSenderCapabilities(webrtc::MediaType::AUDIO);
+  }
  protected:
   explicit PeerConnectionDependencyFactory();
   virtual const webrtc::scoped_refptr<PeerConnectionFactoryInterface>&

@@ -1,0 +1,824 @@
+diff --git a/api/frame_transformer_interface.h b/api/frame_transformer_interface.h
+index 9f4ed927f2..e915ec5dae 100644
+--- a/api/frame_transformer_interface.h
++++ b/api/frame_transformer_interface.h
+@@ -12,6 +12,7 @@
+ #define API_FRAME_TRANSFORMER_INTERFACE_H_
+ 
+ #include <cstdint>
++#include <functional>
+ #include <memory>
+ #include <optional>
+ #include <span>
+@@ -146,6 +147,13 @@ class TransformableAudioFrameInterface : public TransformableFrameInterface {
+   virtual void SetAudioLevel(std::optional<uint8_t> audio_level_dbov) {
+     RTC_DCHECK_NOTREACHED();
+   }
++ private:
++  friend class ChannelSendFrameTransformerDelegate;
++  friend std::unique_ptr<TransformableAudioFrameInterface> CloneSenderAudioFrame(
++      TransformableAudioFrameInterface*);
++  // Preserved by cloning. A sender may invalidate queued external payloads
++  // after mute, codec changes, or teardown while a transformer owns them.
++  std::function<bool(const void*, uint8_t)> encoded_input_check_;
+ };
+ 
+ // Objects implement this interface to be notified with the transformed frame.
+diff --git a/api/media_stream_interface.h b/api/media_stream_interface.h
+index 46c349e118..20a34431d7 100644
+--- a/api/media_stream_interface.h
++++ b/api/media_stream_interface.h
+@@ -20,6 +20,7 @@
+ #include <stdint.h>
+ 
+ #include <optional>
++#include <span>
+ #include <string>
+ #include <vector>
+ 
+@@ -37,6 +38,8 @@
+ 
+ namespace webrtc {
+ 
++struct SdpAudioFormat;
++
+ // Generic observer interface.
+ class ObserverInterface {
+  public:
+@@ -233,6 +236,10 @@ class AudioTrackSinkInterface {
+   // number.
+   virtual int NumPreferredChannels() const { return -1; }
+ 
++  // Accepts a complete codec payload from a local encoded audio source.
++  virtual bool OnEncodedAudio(const SdpAudioFormat&, std::span<const uint8_t>,
++                              uint32_t /* rtp_timestamp */, uint32_t /* duration */) { return false; }
++
+  protected:
+   virtual ~AudioTrackSinkInterface() {}
+ };
+@@ -241,6 +248,8 @@ class AudioTrackSinkInterface {
+ // The same source can be used by multiple AudioTracks.
+ class RTC_EXPORT AudioSourceInterface : public MediaSourceInterface {
+  public:
++  virtual bool ProvidesEncodedAudio() const { return false; }
++
+   class AudioObserver {
+    public:
+     virtual void OnSetVolume(double volume) = 0;
+diff --git a/audio/audio_send_stream.cc b/audio/audio_send_stream.cc
+index 11b62eb43a..cc1f843a60 100644
+--- a/audio/audio_send_stream.cc
++++ b/audio/audio_send_stream.cc
+@@ -377,8 +377,10 @@ void AudioSendStream::Start() {
+   }
+   channel_send_->StartSend();
+   sending_ = true;
+-  audio_state()->AddSendingStream(this, encoder_sample_rate_hz_,
+-                                  encoder_num_channels_);
++  if (capture_input_enabled_) {
++    audio_state()->AddSendingStream(this, encoder_sample_rate_hz_,
++                                    encoder_num_channels_);
++  }
+ }
+ 
+ void AudioSendStream::Stop() {
+@@ -390,7 +392,31 @@ void AudioSendStream::Stop() {
+   RemoveBitrateObserver();
+   channel_send_->StopSend();
+   sending_ = false;
+-  audio_state()->RemoveSendingStream(this);
++  if (capture_input_enabled_) {
++    audio_state()->RemoveSendingStream(this);
++  }
++}
++
++void AudioSendStream::SetCaptureInputEnabled(bool enabled) {
++  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  if (capture_input_enabled_ == enabled)
++    return;
++  capture_input_enabled_ = enabled;
++  channel_send_->SetEncodedAudioInput(!enabled);
++  if (sending_) {
++    if (enabled) {
++      audio_state()->AddSendingStream(this, encoder_sample_rate_hz_,
++                                      encoder_num_channels_);
++    } else {
++      audio_state()->RemoveSendingStream(this);
++    }
++  }
++}
++
++bool AudioSendStream::SendEncodedAudio(const SdpAudioFormat& format,
++                                       std::span<const uint8_t> payload,
++                                       uint32_t rtp_timestamp, uint32_t duration) {
++  return channel_send_->SendEncodedAudio(format, payload, rtp_timestamp, duration);
+ }
+ 
+ void AudioSendStream::SendAudioData(std::unique_ptr<AudioFrame> audio_frame) {
+@@ -581,7 +607,7 @@ void AudioSendStream::StoreEncoderProperties(int sample_rate_hz,
+                                              size_t num_channels) {
+   encoder_sample_rate_hz_ = sample_rate_hz;
+   encoder_num_channels_ = num_channels;
+-  if (sending_) {
++  if (sending_ && capture_input_enabled_) {
+     // Update AudioState's information about the stream.
+     audio_state()->AddSendingStream(this, sample_rate_hz, num_channels);
+   }
+diff --git a/audio/audio_send_stream.h b/audio/audio_send_stream.h
+index 8eedb796ab..bff1c08edb 100644
+--- a/audio/audio_send_stream.h
++++ b/audio/audio_send_stream.h
+@@ -100,6 +100,10 @@ class AudioSendStream final : public webrtc::AudioSendStream,
+                           int event,
+                           int duration_ms) override;
+   void SetMuted(bool muted) override;
++  void SetCaptureInputEnabled(bool enabled) override;
++  bool SendEncodedAudio(const SdpAudioFormat& format,
++                        std::span<const uint8_t> payload,
++                        uint32_t rtp_timestamp, uint32_t duration) override;
+   webrtc::AudioSendStream::Stats GetStats() const override;
+   webrtc::AudioSendStream::Stats GetStats(
+       bool has_remote_tracks) const override;
+@@ -166,6 +170,7 @@ class AudioSendStream final : public webrtc::AudioSendStream,
+ 
+   SequenceChecker worker_thread_checker_;
+   RaceChecker audio_capture_race_checker_;
++  bool capture_input_enabled_ RTC_GUARDED_BY(worker_thread_checker_) = true;
+ 
+   const bool allocate_audio_without_feedback_;
+   const bool force_no_audio_feedback_ = allocate_audio_without_feedback_;
+diff --git a/audio/channel_send.cc b/audio/channel_send.cc
+index 591b76960e..11dcba3914 100644
+--- a/audio/channel_send.cc
++++ b/audio/channel_send.cc
+@@ -22,6 +22,8 @@
+ #include <vector>
+ 
+ #include "absl/functional/any_invocable.h"
++#include "absl/strings/match.h"
++#include "absl/strings/numbers.h"
+ #include "absl/strings/string_view.h"
+ #include "api/audio_codecs/audio_encoder.h"
+ #include "api/audio_codecs/audio_format.h"
+@@ -81,6 +83,46 @@ namespace {
+ constexpr TimeDelta kMaxRetransmissionWindow = TimeDelta::Seconds(1);
+ constexpr TimeDelta kMinRetransmissionWindow = TimeDelta::Millis(30);
+ 
++// This check also covers renegotiation between attaching the source and
++// sending. Packet timing can be supplied by the peer separately from
++// codec-specific fmtp.
++bool AcceptsEncodedPayload(const SdpAudioFormat& negotiated,
++                           const SdpAudioFormat& source,
++                           uint32_t duration) {
++  if (!duration || source.clockrate_hz <= 0 || !negotiated.Matches(source))
++    return false;
++  const bool opus = absl::EqualsIgnoreCase(source.name, "opus");
++  const double duration_ms = 1000.0 * duration / source.clockrate_hz;
++  auto timing = [](const std::string& key) {
++    return absl::EqualsIgnoreCase(key, "ptime") ||
++           absl::EqualsIgnoreCase(key, "minptime") ||
++           absl::EqualsIgnoreCase(key, "maxptime");
++  };
++  auto matches = [&](const SdpAudioFormat& a, const SdpAudioFormat& b,
++                     bool allow_extra) {
++    for (const auto& [key, value] : a.parameters) {
++      if (timing(key)) {
++        double ms;
++        if (!absl::SimpleAtod(value, &ms) || !(ms > 0.0) ||
++            (absl::EqualsIgnoreCase(key, "ptime") && duration_ms != ms) ||
++            (absl::EqualsIgnoreCase(key, "minptime") && duration_ms < ms) ||
++            (absl::EqualsIgnoreCase(key, "maxptime") && duration_ms > ms))
++          return false;
++      } else if (!allow_extra &&
++                 std::none_of(b.parameters.begin(), b.parameters.end(),
++                              [&](const auto& p) {
++                                return absl::EqualsIgnoreCase(key, p.first) &&
++                                       value == p.second;
++                              })) {
++        return false;
++      }
++    }
++    return true;
++  };
++  return matches(source, negotiated, false) &&
++         matches(negotiated, source, opus);
++}
++
+ class RtpPacketSenderProxy;
+ class TransportSequenceNumberProxy;
+ 
+@@ -202,6 +244,17 @@ class ChannelSend : public ChannelSendInterface,
+   // can go back to sleep and be prepared to deliver an new captured audio
+   // packet.
+   void ProcessAndEncodeAudio(std::unique_ptr<AudioFrame> audio_frame) override;
++  void SetEncodedAudioInput(bool enabled) override {
++    RTC_DCHECK_RUN_ON(worker_thread_);
++    if (encoded_input_only_ != enabled) {
++      ++*encoded_input_generation_;
++      encoded_input_only_ = enabled;
++    }
++  }
++  bool SendEncodedAudio(const SdpAudioFormat& format,
++                        std::span<const uint8_t> payload,
++                        uint32_t timestamp,
++                        uint32_t duration) override;
+ 
+   // E2EE Custom Audio Frame Encryption
+   void SetFrameEncryptor(
+@@ -227,6 +280,8 @@ class ChannelSend : public ChannelSendInterface,
+   }
+ 
+   void RegisterPacketOverhead(int packet_byte_overhead) override {
++    RTC_DCHECK_RUN_ON(worker_thread_);
++    UpdateEncodedPayloadBudget();
+     MutexLock lock(&bitrate_accountant_mutex_);
+     bitrate_accountant_.RegisterPacketOverhead(packet_byte_overhead);
+   }
+@@ -241,6 +296,17 @@ class ChannelSend : public ChannelSendInterface,
+                    int64_t absolute_capture_timestamp_ms) override;
+ 
+   bool InputMute() const;
++  void UpdateEncodedPayloadBudget() RTC_RUN_ON(worker_thread_) {
++    const size_t mtu = rtp_rtcp_->MaxRtpPacketSize();
++    const size_t headers = rtp_rtcp_->ExpectedPerPacketOverhead();
++    encoded_payload_budget_.store(mtu - std::min(mtu, headers));
++  }
++  int32_t DispatchEncodedData(AudioFrameType frame_type,
++                              uint8_t payload_type,
++                              uint32_t timestamp,
++                              std::span<const uint8_t> payload,
++                              int64_t capture_ms,
++                              std::optional<uint64_t> generation);
+ 
+   int32_t SendRtpAudio(AudioFrameType frameType,
+                        uint8_t payloadType,
+@@ -321,7 +387,14 @@ class ChannelSend : public ChannelSendInterface,
+   std::unique_ptr<TaskQueueBase, TaskQueueDeleter> encoder_queue_;
+   RTC_NO_UNIQUE_ADDRESS SequenceChecker encoder_queue_checker_;
+ 
+-  SdpAudioFormat encoder_format_;
++  mutable Mutex encoder_format_mutex_;
++  SdpAudioFormat encoder_format_ RTC_GUARDED_BY(encoder_format_mutex_);
++  int encoded_payload_type_ RTC_GUARDED_BY(encoder_format_mutex_) = -1;
++  std::atomic<bool> encoded_input_only_{false};
++  const std::shared_ptr<std::atomic<uint64_t>> encoded_input_generation_ =
++      std::make_shared<std::atomic<uint64_t>>(0);
++  std::atomic<unsigned> pending_encoded_frames_{0};
++  std::atomic<size_t> encoded_payload_budget_{0};
+ 
+   mutable Mutex bitrate_accountant_mutex_;
+   AudioBitrateAccountant bitrate_accountant_
+@@ -381,10 +454,21 @@ int32_t ChannelSend::SendData(AudioFrameType frameType,
+                               const uint8_t* payloadData,
+                               size_t payloadSize,
+                               int64_t absolute_capture_timestamp_ms) {
++  return DispatchEncodedData(frameType, payloadType, rtp_timestamp,
++                             {payloadData, payloadSize},
++                             absolute_capture_timestamp_ms, std::nullopt);
++}
++
++int32_t ChannelSend::DispatchEncodedData(AudioFrameType frameType,
++                                         uint8_t payloadType,
++                                         uint32_t rtp_timestamp,
++                                         std::span<const uint8_t> data,
++                                         int64_t absolute_capture_timestamp_ms,
++                                         std::optional<uint64_t> generation) {
+   RTC_DCHECK_RUN_ON(&encoder_queue_checker_);
+ 
+   std::optional<uint8_t> audio_level_dbov;
+-  if (include_audio_level_indication_.load()) {
++  if (!generation && include_audio_level_indication_.load()) {
+     // Take the averaged audio levels from rms_level_ and reset it before
+     // invoking any async transformer.
+     audio_level_dbov = rms_level_.Average();
+@@ -394,22 +478,43 @@ int32_t ChannelSend::SendData(AudioFrameType frameType,
+     // Asynchronously transform the payload before sending it. After the payload
+     // is transformed, the delegate will call SendRtpAudio to send it.
+     StringBuilder mime_type;
+-    mime_type << MediaTypeToString(MediaType::AUDIO) << "/"
+-              << encoder_format_.name;
++    {
++      MutexLock lock(&encoder_format_mutex_);
++      mime_type << MediaTypeToString(MediaType::AUDIO) << "/"
++                << encoder_format_.name;
++    }
++    std::function<bool(const void*, uint8_t)> can_send;
++    if (generation) {
++      std::weak_ptr<std::atomic<uint64_t>> epoch = encoded_input_generation_;
++      const auto* owner = frame_transformer_delegate_.get();
++      can_send = [epoch, owner, expected = *generation, payloadType](
++                     const void* target, uint8_t pt) {
++        auto current = epoch.lock();
++        return target == owner && current && current->load() == expected &&
++               pt == payloadType;
++      };
++    }
+     frame_transformer_delegate_->Transform(
+         frameType, payloadType, rtp_timestamp + rtp_rtcp_->StartTimestamp(),
+-        payloadData, payloadSize, absolute_capture_timestamp_ms,
+-        rtp_rtcp_->SSRC(), mime_type.str(), audio_level_dbov, csrcs_);
++        data.data(), data.size(), absolute_capture_timestamp_ms,
++        rtp_rtcp_->SSRC(), mime_type.str(), audio_level_dbov, csrcs_,
++        std::move(can_send));
+     return 0;
+   }
+-  Buffer payload(payloadData, payloadSize);
++  Buffer payload(data.data(), data.size());
+   std::vector<uint32_t> csrcs = csrcs_;
+   worker_thread_->PostTask(SafeTask(
+       task_safety_.flag(),
+       [this, frameType, payloadType, rtp_timestamp,
+        payload = std::move(payload), absolute_capture_timestamp_ms,
+-       csrcs = std::move(csrcs), audio_level_dbov] {
++       csrcs = std::move(csrcs), audio_level_dbov, generation] {
+         RTC_DCHECK_RUN_ON(worker_thread_);
++        if (generation) {
++          if (*generation != encoded_input_generation_->load() || InputMute())
++            return;
++        } else if (encoded_input_only_.load()) {
++          return;
++        }
+         SendRtpAudio(frameType, payloadType, rtp_timestamp, payload,
+                      absolute_capture_timestamp_ms, csrcs, audio_level_dbov);
+       }));
+@@ -595,6 +700,7 @@ void ChannelSend::StartSend() {
+ 
+   // It is now OK to start processing on the encoder task queue.
+   first_frame_.store(true);
++  UpdateEncodedPayloadBudget();
+   encoder_queue_is_active_.store(true);
+ }
+ 
+@@ -605,6 +711,7 @@ void ChannelSend::StopSend() {
+   }
+   sending_ = false;
+   encoder_queue_is_active_.store(false);
++  ++*encoded_input_generation_;
+ 
+   // Wait until all pending encode tasks are executed and clear any remaining
+   // buffers in the encoder.
+@@ -643,7 +750,14 @@ void ChannelSend::SetEncoder(int payload_type,
+                                           encoder->RtpTimestampRateHz(),
+                                           encoder->NumChannels(), 0);
+ 
+-  encoder_format_ = encoder_format;
++  {
++    MutexLock lock(&encoder_format_mutex_);
++    if (encoded_payload_type_ != payload_type ||
++        encoder_format_ != encoder_format)
++      ++*encoded_input_generation_;
++    encoder_format_ = encoder_format;
++    encoded_payload_type_ = payload_type;
++  }
+   audio_coding_->SetEncoder(std::move(encoder));
+ }
+ 
+@@ -712,6 +826,8 @@ void ChannelSend::ReceivedRTCPPacket(const uint8_t* data, size_t length) {
+ void ChannelSend::SetInputMute(bool enable) {
+   RTC_DCHECK_RUN_ON(worker_thread_);
+   MutexLock lock(&volume_settings_mutex_);
++  if (enable && !input_mute_)
++    ++*encoded_input_generation_;
+   input_mute_ = enable;
+ }
+ 
+@@ -856,6 +972,47 @@ void ChannelSend::RtcpPacketTypesCounterUpdated(
+   rtcp_packet_type_counter_ = packet_counter;
+ }
+ 
++bool ChannelSend::SendEncodedAudio(const SdpAudioFormat& format,
++                                   std::span<const uint8_t> payload,
++                                   uint32_t timestamp,
++                                   uint32_t duration) {
++  if (payload.empty() || payload.size() > encoded_payload_budget_.load() ||
++      !encoder_queue_is_active_.load() || InputMute())
++    return false;
++  int payload_type;
++  uint64_t generation;
++  {
++    MutexLock lock(&encoder_format_mutex_);
++    if (encoded_payload_type_ < 0 ||
++        !AcceptsEncodedPayload(encoder_format_, format, duration))
++      return false;
++    payload_type = encoded_payload_type_;
++    generation = encoded_input_generation_->load();
++  }
++  constexpr unsigned kMaxPendingEncodedFrames = 32;
++  if (pending_encoded_frames_.fetch_add(1) >= kMaxPendingEncodedFrames) {
++    --pending_encoded_frames_;
++    return false;
++  }
++  const TimeDelta frame_duration = TimeDelta::Micros(
++      static_cast<int64_t>(duration) * 1000000 / format.clockrate_hz);
++  encoder_queue_->PostTask([this, timestamp, payload_type, generation,
++                            frame_duration,
++                            data = Buffer(payload.data(), payload.size())] {
++    RTC_DCHECK_RUN_ON(&encoder_queue_checker_);
++    if (encoder_queue_is_active_.load() &&
++        generation == encoded_input_generation_->load() && !InputMute()) {
++      DispatchEncodedData(AudioFrameType::kAudioFrameSpeech, payload_type,
++                          timestamp, data, -1, generation);
++      MutexLock lock(&bitrate_accountant_mutex_);
++      bitrate_accountant_.UpdateBpsEstimate(DataSize::Bytes(data.size()),
++                                            frame_duration);
++    }
++    --pending_encoded_frames_;
++  });
++  return true;
++}
++
+ void ChannelSend::ProcessAndEncodeAudio(
+     std::unique_ptr<AudioFrame> audio_frame) {
+   TRACE_EVENT0("webrtc", "ChannelSend::ProcessAndEncodeAudio");
+@@ -864,7 +1021,7 @@ void ChannelSend::ProcessAndEncodeAudio(
+   RTC_DCHECK_GT(audio_frame->samples_per_channel_, 0);
+   RTC_DCHECK_LE(audio_frame->num_channels_, 8);
+ 
+-  if (!encoder_queue_is_active_.load()) {
++  if (!encoder_queue_is_active_.load() || encoded_input_only_.load()) {
+     return;
+   }
+ 
+@@ -896,7 +1053,7 @@ void ChannelSend::ProcessAndEncodeAudio(
+   encoder_queue_->PostTask(
+       [this, post_task_time, audio_frame = std::move(audio_frame)]() mutable {
+         RTC_DCHECK_RUN_ON(&encoder_queue_checker_);
+-        if (!encoder_queue_is_active_.load()) {
++        if (!encoder_queue_is_active_.load() || encoded_input_only_.load()) {
+           return;
+         }
+         // Measure time between when the audio frame is added to the task queue
+@@ -996,7 +1153,10 @@ void ChannelSend::InitFrameTransformerDelegate(
+   frame_transformer_delegate_ =
+       make_ref_counted<ChannelSendFrameTransformerDelegate>(
+           std::move(send_audio_callback), std::move(frame_transformer),
+-          worker_thread_);
++          worker_thread_, [this] {
++            RTC_DCHECK_RUN_ON(worker_thread_);
++            return encoded_input_only_.load();
++          });
+   frame_transformer_delegate_->Init();
+ }
+ 
+diff --git a/audio/channel_send.h b/audio/channel_send.h
+index 750d2a95b2..44138a4564 100644
+--- a/audio/channel_send.h
++++ b/audio/channel_send.h
+@@ -102,6 +102,15 @@ class ChannelSendInterface {
+ 
+   virtual void ProcessAndEncodeAudio(
+       std::unique_ptr<AudioFrame> audio_frame) = 0;
++  // Queues one already encoded RTP payload. The timestamp is in the negotiated
++  // RTP clock, before this sender's random timestamp offset.
++  virtual void SetEncodedAudioInput(bool /* enabled */) {}
++  virtual bool SendEncodedAudio(const SdpAudioFormat& format,
++                                std::span<const uint8_t> payload,
++                                uint32_t timestamp,
++                                uint32_t duration) {
++    return false;
++  }
+   virtual RtpRtcpInterface* GetRtpRtcp() const = 0;
+ 
+   virtual void StartSend() = 0;
+diff --git a/audio/channel_send_frame_transformer_delegate.cc b/audio/channel_send_frame_transformer_delegate.cc
+index 57079c3605..e3a68e92d8 100644
+--- a/audio/channel_send_frame_transformer_delegate.cc
++++ b/audio/channel_send_frame_transformer_delegate.cc
+@@ -171,10 +171,12 @@ class TransformableOutgoingAudioFrame
+ ChannelSendFrameTransformerDelegate::ChannelSendFrameTransformerDelegate(
+     SendFrameCallback send_frame_callback,
+     scoped_refptr<FrameTransformerInterface> frame_transformer,
+-    TaskQueueBase* send_queue)
++    TaskQueueBase* send_queue,
++    std::function<bool()> requires_encoded_input)
+     : send_frame_callback_(send_frame_callback),
+       frame_transformer_(std::move(frame_transformer)),
+-      send_queue_(send_queue) {}
++      send_queue_(send_queue),
++      requires_encoded_input_(std::move(requires_encoded_input)) {}
+ 
+ void ChannelSendFrameTransformerDelegate::Init() {
+   frame_transformer_->RegisterTransformedFrameCallback(
+@@ -187,6 +189,7 @@ void ChannelSendFrameTransformerDelegate::Reset() {
+ 
+   MutexLock lock(&send_lock_);
+   send_frame_callback_ = SendFrameCallback();
++  requires_encoded_input_ = nullptr;
+ }
+ 
+ void ChannelSendFrameTransformerDelegate::Transform(
+@@ -199,11 +202,13 @@ void ChannelSendFrameTransformerDelegate::Transform(
+     uint32_t ssrc,
+     const std::string& codec_mime_type,
+     std::optional<uint8_t> audio_level_dbov,
+-    const std::vector<uint32_t>& csrcs) {
++    const std::vector<uint32_t>& csrcs,
++    std::function<bool(const void*, uint8_t)> encoded_input_check) {
+   auto frame = std::make_unique<TransformableOutgoingAudioFrame>(
+       frame_type, payload_type, rtp_timestamp, payload_data, payload_size,
+       absolute_capture_timestamp_ms, ssrc, csrcs, codec_mime_type,
+       /*sequence_number=*/std::nullopt, audio_level_dbov);
++  frame->encoded_input_check_ = std::move(encoded_input_check);
+   {
+     MutexLock lock(&send_lock_);
+     if (short_circuit_) {
+@@ -243,6 +248,15 @@ void ChannelSendFrameTransformerDelegate::SendFrame(
+     return;
+   auto* transformed_frame =
+       static_cast<TransformableAudioFrameInterface*>(frame.get());
++  if (transformed_frame->encoded_input_check_) {
++    if (!transformed_frame->encoded_input_check_(
++            this, transformed_frame->GetPayloadType()))
++      return;
++  } else if (requires_encoded_input_ && requires_encoded_input_()) {
++    // An unrelated frame returned by the transformer cannot establish its
++    // sender, codec or source generation.
++    return;
++  }
+   send_frame_callback_(
+       InterfaceFrameTypeToInternalFrameType(transformed_frame->Type()),
+       transformed_frame->GetPayloadType(), transformed_frame->GetTimestamp(),
+@@ -259,13 +273,15 @@ std::unique_ptr<TransformableAudioFrameInterface> CloneSenderAudioFrame(
+   std::vector<uint32_t> csrcs;
+   csrcs.assign(original->GetContributingSources().begin(),
+                original->GetContributingSources().end());
+-  return std::make_unique<TransformableOutgoingAudioFrame>(
++  auto clone = std::make_unique<TransformableOutgoingAudioFrame>(
+       InterfaceFrameTypeToInternalFrameType(original->Type()),
+       original->GetPayloadType(), original->GetTimestamp(),
+       original->GetData().data(), original->GetData().size(),
+       original->AbsoluteCaptureTimestamp(), original->GetSsrc(),
+       std::move(csrcs), original->GetMimeType(), original->SequenceNumber(),
+       original->AudioLevel());
++  clone->encoded_input_check_ = original->encoded_input_check_;
++  return clone;
+ }
+ 
+ }  // namespace webrtc
+diff --git a/audio/channel_send_frame_transformer_delegate.h b/audio/channel_send_frame_transformer_delegate.h
+index 678f51fcb3..a679c3ba64 100644
+--- a/audio/channel_send_frame_transformer_delegate.h
++++ b/audio/channel_send_frame_transformer_delegate.h
+@@ -47,7 +47,8 @@ class ChannelSendFrameTransformerDelegate : public TransformedFrameCallback {
+   ChannelSendFrameTransformerDelegate(
+       SendFrameCallback send_frame_callback,
+       scoped_refptr<FrameTransformerInterface> frame_transformer,
+-      TaskQueueBase* send_queue);
++      TaskQueueBase* send_queue,
++      std::function<bool()> requires_encoded_input = {});
+ 
+   // Registers `this` as callback for `frame_transformer_`, to get the
+   // transformed frames.
+@@ -69,7 +70,8 @@ class ChannelSendFrameTransformerDelegate : public TransformedFrameCallback {
+                  uint32_t ssrc,
+                  const std::string& codec_mime_type,
+                  std::optional<uint8_t> audio_level_dbov,
+-                 const std::vector<uint32_t>& csrcs = {});
++                 const std::vector<uint32_t>& csrcs = {},
++                 std::function<bool(const void*, uint8_t)> encoded_input_check = {});
+ 
+   // Implements TransformedFrameCallback. Can be called on any thread.
+   void OnTransformedFrame(
+@@ -89,6 +91,7 @@ class ChannelSendFrameTransformerDelegate : public TransformedFrameCallback {
+   SendFrameCallback send_frame_callback_ RTC_GUARDED_BY(send_lock_);
+   scoped_refptr<FrameTransformerInterface> frame_transformer_;
+   TaskQueueBase* const send_queue_;
++  std::function<bool()> requires_encoded_input_ RTC_GUARDED_BY(send_lock_);
+   bool short_circuit_ RTC_GUARDED_BY(send_lock_) = false;
+ };
+ 
+diff --git a/call/audio_send_stream.h b/call/audio_send_stream.h
+index 40bfd812a4..06a00c61da 100644
+--- a/call/audio_send_stream.h
++++ b/call/audio_send_stream.h
+@@ -201,6 +201,10 @@ class AudioSendStream : public AudioSender {
+ 
+   virtual void SetMuted(bool muted) = 0;
+ 
++  virtual void SetCaptureInputEnabled(bool /* enabled */) {}
++  virtual bool SendEncodedAudio(const SdpAudioFormat&, std::span<const uint8_t>,
++                                uint32_t /* rtp_timestamp */, uint32_t /* duration */) { return false; }
++
+   virtual Stats GetStats() const = 0;
+   virtual Stats GetStats(bool has_remote_tracks) const = 0;
+ };
+diff --git a/media/base/audio_source.h b/media/base/audio_source.h
+index 04a7d19dfa..0ff10cf01f 100644
+--- a/media/base/audio_source.h
++++ b/media/base/audio_source.h
+@@ -14,9 +14,12 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <optional>
++#include <span>
+ 
+ namespace webrtc {
+ 
++struct SdpAudioFormat;
++
+ // Abstract interface for providing the audio data.
+ // TODO(deadbeef): Rename this to AudioSourceInterface, and rename
+ // AudioSourceInterface to AudioTrackSourceInterface.
+@@ -33,6 +36,9 @@ class AudioSource {
+         size_t number_of_frames,
+         std::optional<int64_t> absolute_capture_timestamp_ms) = 0;
+ 
++    virtual bool OnEncodedAudio(const SdpAudioFormat&, std::span<const uint8_t>,
++                                uint32_t /* rtp_timestamp */, uint32_t /* duration */) { return false; }
++
+     // Called when the AudioSource is going away.
+     virtual void OnClose() = 0;
+ 
+@@ -48,6 +54,7 @@ class AudioSource {
+   // Sets a sink to the AudioSource. There can be only one sink connected
+   // to the source at a time.
+   virtual void SetSink(Sink* sink) = 0;
++  virtual bool ProvidesEncodedAudio() const { return false; }
+ 
+  protected:
+   virtual ~AudioSource() {}
+diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
+index 349f5d5301..7caab4f712 100644
+--- a/media/engine/webrtc_voice_engine.cc
++++ b/media/engine/webrtc_voice_engine.cc
+@@ -892,6 +892,10 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+     }
+ 
+     stream_ = call_->CreateAudioSendStream(config_);
++    // A named PeerConnection track supplies its capture mode in SetSource.
++    // It may be bound after transport startup. Never send microphone audio
++    // during that interval for an encoded track.
++    stream_->SetCaptureInputEnabled(config_.track_id.empty());
+   }
+ 
+   WebRtcAudioSendStream() = delete;
+@@ -1022,6 +1026,11 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+     return stream_->GetStats(has_remote_tracks);
+   }
+ 
++  bool UsesCaptureInput() const {
++    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++    return source_ ? !source_->ProvidesEncodedAudio() : config_.track_id.empty();
++  }
++
+   // Starts the sending by setting ourselves as a sink to the AudioSource to
+   // get data callbacks.
+   // This method is called on the libjingle worker thread.
+@@ -1029,6 +1038,7 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+   void SetSource(AudioSource* source) {
+     RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+     RTC_DCHECK(source);
++    stream_->SetCaptureInputEnabled(!source->ProvidesEncodedAudio());
+     if (source_) {
+       RTC_DCHECK(source_ == source);
+       return;
+@@ -1046,6 +1056,7 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+     if (source_) {
+       source_->SetSink(nullptr);
+       source_ = nullptr;
++      stream_->SetCaptureInputEnabled(config_.track_id.empty());
+     }
+     UpdateSendState();
+   }
+@@ -1079,6 +1090,12 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+                      "number_of_channels", number_of_channels);
+   }
+ 
++  bool OnEncodedAudio(const SdpAudioFormat& format,
++                      std::span<const uint8_t> payload,
++                      uint32_t rtp_timestamp, uint32_t duration) override {
++    return stream_->SendEncodedAudio(format, payload, rtp_timestamp, duration);
++  }
++
+   // Callback from the `source_` when it is going away. In case Start() has
+   // never been called, this callback won't be triggered.
+   void OnClose() override {
+@@ -1583,7 +1600,10 @@ bool WebRtcVoiceSendChannel::SetSend(bool send) {
+   if (send) {
+     // Initialize the ADM for recording (this may take time on some platforms,
+     // e.g. Android).
+-    if (options_.init_recording_on_send.value_or(true) &&
++    const bool needs_capture = std::any_of(
++        send_streams_.begin(), send_streams_.end(),
++        [](const auto& entry) { return entry.second->UsesCaptureInput(); });
++    if (needs_capture && options_.init_recording_on_send.value_or(true) &&
+         // InitRecording() may return an error if the ADM is already recording.
+         !engine()->adm()->RecordingIsInitialized() &&
+         !engine()->adm()->Recording()) {
+diff --git a/pc/rtp_sender.cc b/pc/rtp_sender.cc
+index 497ed4caad..ce576170a6 100644
+--- a/pc/rtp_sender.cc
++++ b/pc/rtp_sender.cc
+@@ -725,7 +725,7 @@ bool RtpSenderBase::SetTrack(MediaStreamTrackInterface* track) {
+ 
+   // Detach from old track.
+   if (track_) {
+-    DetachTrack();
++    DetachTrack(track != nullptr);
+     track_->UnregisterObserver(this);
+     RemoveTrackFromStats();
+   }
+@@ -1110,6 +1110,14 @@ void LocalAudioSinkAdapter::OnData(
+   }
+ }
+ 
++bool LocalAudioSinkAdapter::OnEncodedAudio(const SdpAudioFormat& format,
++                                          std::span<const uint8_t> payload,
++                                          uint32_t rtp_timestamp, uint32_t duration) {
++  MutexLock lock(&lock_);
++  return encoded_audio_.load() && sink_ &&
++         sink_->OnEncodedAudio(format, payload, rtp_timestamp, duration);
++}
++
+ void LocalAudioSinkAdapter::SetSink(AudioSource::Sink* sink) {
+   MutexLock lock(&lock_);
+   RTC_DCHECK(!sink || !sink_);
+@@ -1214,14 +1222,18 @@ void AudioRtpSender::OnChanged() {
+   }
+ }
+ 
+-void AudioRtpSender::DetachTrack() {
++void AudioRtpSender::DetachTrack(bool replacing) {
+   RTC_DCHECK(track_);
+   audio_track()->RemoveSink(sink_adapter_.get());
++  auto* source = audio_track()->GetSource();
++  if (replacing && source && source->ProvidesEncodedAudio() && can_send_track())
++    ClearSend();
+ }
+ 
+ void AudioRtpSender::AttachTrack() {
+   RTC_DCHECK(track_);
+   cached_track_enabled_ = track_->enabled();
++  sink_adapter_->SetEncodedAudio(false);
+   audio_track()->AddSink(sink_adapter_.get());
+ }
+ 
+@@ -1262,6 +1274,8 @@ void AudioRtpSender::SetSend() {
+   // `track_->enabled()` hops to the signaling thread, so call it before we hop
+   // to the worker thread or else it will deadlock.
+   bool track_enabled = track_->enabled();
++  const auto* source = audio_track()->GetSource();
++  const bool encoded_audio = source && source->ProvidesEncodedAudio();
+   const AudioOptions* options_ptr = nullptr;
+ #if !defined(WEBRTC_CHROMIUM_BUILD) && !defined(WEBRTC_WEBKIT_BUILD)
+   // Stored source options (AEC, AGC, etc.) are already applied at the engine
+@@ -1278,6 +1292,7 @@ void AudioRtpSender::SetSend() {
+   InvalidateCache();
+   bool success = worker_thread_->BlockingCall([&, ssrc = ssrc_] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
++    sink_adapter_->SetEncodedAudio(encoded_audio);
+     return media_channel_
+                ? voice_media_channel()->SetAudioSend(
+                      ssrc, track_enabled, options_ptr, sink_adapter_.get())
+diff --git a/pc/rtp_sender.h b/pc/rtp_sender.h
+index 47ffcc78dd..ec28bac69e 100644
+--- a/pc/rtp_sender.h
++++ b/pc/rtp_sender.h
+@@ -15,6 +15,7 @@
+ #ifndef PC_RTP_SENDER_H_
+ #define PC_RTP_SENDER_H_
+ 
++#include <atomic>
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -295,7 +296,7 @@ class RtpSenderBase : public RtpSenderInternal, public ObserverInterface {
+   // Template method pattern to allow subclasses to add custom behavior for
+   // when tracks are attached, detached, and for adding tracks to statistics.
+   virtual void AttachTrack() RTC_RUN_ON(signaling_thread_) {}
+-  virtual void DetachTrack() RTC_RUN_ON(signaling_thread_) {}
++  virtual void DetachTrack(bool replacing = false) RTC_RUN_ON(signaling_thread_) {}
+   virtual void AddTrackToStats() RTC_RUN_ON(signaling_thread_) {}
+   virtual void RemoveTrackFromStats() RTC_RUN_ON(signaling_thread_) {}
+ 
+@@ -367,6 +368,8 @@ class LocalAudioSinkAdapter : public AudioTrackSinkInterface,
+  public:
+   LocalAudioSinkAdapter();
+   ~LocalAudioSinkAdapter() override;
++  void SetEncodedAudio(bool enabled) { encoded_audio_ = enabled; }
++  bool ProvidesEncodedAudio() const override { return encoded_audio_; }
+ 
+  private:
+   // AudioSinkInterface implementation.
+@@ -394,6 +397,11 @@ class LocalAudioSinkAdapter : public AudioTrackSinkInterface,
+   // webrtc::AudioSource implementation.
+   void SetSink(AudioSource::Sink* sink) override;
+ 
++  bool OnEncodedAudio(const SdpAudioFormat& format,
++                      std::span<const uint8_t> payload,
++                      uint32_t rtp_timestamp, uint32_t duration) override;
++
++  std::atomic<bool> encoded_audio_ = false;
+   AudioSource::Sink* sink_;
+   // Critical section protecting `sink_`.
+   Mutex lock_;
+@@ -457,8 +465,8 @@ class AudioRtpSender : public DtmfProviderInterface, public RtpSenderBase {
+ 
+   // Hooks to allow custom logic when tracks are attached and detached.
+   void AttachTrack() RTC_RUN_ON(signaling_thread_) override;
+-  void DetachTrack() RTC_RUN_ON(signaling_thread_) override;
++  void DetachTrack(bool replacing) RTC_RUN_ON(signaling_thread_) override;
+   void AddTrackToStats() RTC_RUN_ON(signaling_thread_) override;
+   void RemoveTrackFromStats() RTC_RUN_ON(signaling_thread_) override;
+ 
+  private:

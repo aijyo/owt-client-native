@@ -3,10 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 #include "talk/owt/sdk/base/customizedaudiodevicemodule.h"
+#include "talk/owt/sdk/base/customizedaudiocodecfactory.h"
 #include "talk/owt/sdk/base/encodedvideoencoderfactory.h"
 #include "talk/owt/sdk/base/peerconnectiondependencyfactory.h"
-#include "webrtc/api/audio_codecs/builtin_audio_decoder_factory.h"
-#include "webrtc/api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "webrtc/api/create_peerconnection_factory.h"
 #include "webrtc/api/video_codecs/builtin_video_decoder_factory.h"
 #include "webrtc/api/video_codecs/builtin_video_encoder_factory.h"
@@ -281,19 +280,20 @@ void PeerConnectionDependencyFactory::
                         << field_trial_;
     }
   }
+  auto audio_codecs = GetCustomizedAudioCodecRegistry().CreateFactories();
 #if defined(WEBRTC_IOS)
   pc_factory_ = webrtc::CreatePeerConnectionFactory(
       network_thread.get(), worker_thread.get(), signaling_thread.get(), adm,
-      webrtc::CreateBuiltinAudioEncoderFactory(),
-      webrtc::CreateBuiltinAudioDecoderFactory(), std::move(encoder_factory),
+      std::move(audio_codecs.encoder),
+      std::move(audio_codecs.decoder), std::move(encoder_factory),
       std::move(decoder_factory), /*audio_mixer=*/nullptr,
       /*audio_processing=*/nullptr, /*audio_frame_processor=*/nullptr,
       std::move(field_trials));
 #elif defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   pc_factory_ = webrtc::CreatePeerConnectionFactory(
       network_thread.get(), worker_thread.get(), signaling_thread.get(), adm,
-      webrtc::CreateBuiltinAudioEncoderFactory(),
-      webrtc::CreateBuiltinAudioDecoderFactory(),
+      std::move(audio_codecs.encoder),
+      std::move(audio_codecs.decoder),
       std::move(encoder_factory), std::move(decoder_factory),
       /*audio_mixer=*/nullptr, /*audio_processing=*/nullptr,
       /*audio_frame_processor=*/nullptr, std::move(field_trials));
