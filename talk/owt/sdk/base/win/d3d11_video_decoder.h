@@ -10,6 +10,7 @@
 #include "modules/video_coding/codecs/h264/include/h264.h"
 // SdpVideoFormat used to arrive transitively; M151 requires it explicitly.
 #include "api/video_codecs/sdp_video_format.h"
+#include <atomic>
 #include <unordered_map>
 
 extern "C" {
@@ -78,13 +79,13 @@ class D3D11VideoDecoder : public webrtc::VideoDecoder {
   bool has_reported_init_;
   bool has_reported_error_;
 
+  CComPtr<ID3D11Device> external_device_;
   CComPtr<ID3D11Device> d3d11_device_;
-  CComPtr<ID3D11DeviceContext> d3d11_device_context_;
   CComPtr<ID3D11VideoDevice> d3d11_video_device_;
   CComPtr<ID3D11VideoContext> d3d11_video_context_;
-  CComQIPtr<IDXGIAdapter> m_padapter_;
-  CComPtr<IDXGIFactory2> m_pdxgi_factory_;
   Settings settings_;
+  AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
+  std::atomic<bool> hw_format_rejected_{false};
   std::unique_ptr<D3D11VAHandle> surface_handle_;
   std::vector<uint8_t> current_side_data_;
   std::unordered_map<uint32_t, std::vector<uint8_t>> side_data_list_;

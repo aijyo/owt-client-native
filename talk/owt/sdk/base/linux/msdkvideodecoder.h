@@ -5,9 +5,9 @@
 #ifndef OWT_BASE_LINUX_MSDKVIDEODECODER_H_
 #define OWT_BASE_LINUX_MSDKVIDEODECODER_H_
 
-#include "webrtc/api/video_codecs/sdp_video_format.h"
-#include "webrtc/api/video_codecs/video_encoder.h"
-#include "webrtc/modules/video_coding/include/video_codec_interface.h"
+#include <atomic>
+#include <memory>
+#include "webrtc/api/video_codecs/video_decoder.h"
 #include "webrtc/rtc_base/checks.h"
 #include "webrtc/rtc_base/thread.h"
 
@@ -19,7 +19,7 @@ namespace base {
 
 typedef struct msdkFrameSurface2 {
   mfxFrameSurface1 * frame;
-  mfxU16 render_lock;
+  std::atomic<mfxU16> render_lock{0};
 } msdkFrameSurface2;
 
 class MsdkVideoDecoder : public webrtc::VideoDecoder {
@@ -27,11 +27,9 @@ class MsdkVideoDecoder : public webrtc::VideoDecoder {
   MsdkVideoDecoder();
   ~MsdkVideoDecoder() override;
 
-  int32_t InitDecode(const webrtc::VideoCodec* codec_settings,
-                     int32_t number_of_cores) override;
+  bool Configure(const Settings& settings) override;
 
   int32_t Decode(const webrtc::EncodedImage& inputImage,
-                 bool missingFrames,
                  int64_t renderTimeMs = -1) override;
 
 
@@ -44,10 +42,10 @@ class MsdkVideoDecoder : public webrtc::VideoDecoder {
     return "Intel MediaSDK";
   }
 
-  msdkFrameSurface2* pmsdkDecSurfaces;
  private:
+  std::shared_ptr<msdkFrameSurface2[]> surface_pool_;
   int32_t InitDecodeOnDecoderThread();
-  int32_t InitVideoDecoder();
+  void ReleaseOnDecoderThread();
 
   mfxStatus ExtendMfxBitstream(mfxBitstream* pBitstream, mfxU32 nSize);
   void WipeMfxBitstream(mfxBitstream* pBitstream);
@@ -62,7 +60,7 @@ class MsdkVideoDecoder : public webrtc::VideoDecoder {
                                     mfxU16 nPoolSize);
 
   bool inited_;
-  webrtc::VideoCodec codec_settings_;
+  webrtc::VideoCodecType codec_type_ = webrtc::kVideoCodecGeneric;
 
   std::shared_ptr<mfxFrameAllocator> frame_allocator_;
   std::unique_ptr<mfxVideoParam> video_parameter_;

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "talk/owt/sdk/base/win/ffmpeg_decoder_impl.h"
+#include "talk/owt/sdk/base/win/ffmpegframebuffer.h"
 
 #include <algorithm>
 #include <limits>
@@ -24,10 +25,7 @@ extern "C" {
 #include "rtc_base/checks.h"
 #include "rtc_base/logging.h"
 #include "system_wrappers/include/metrics.h"
-#include "third_party/libyuv/include/libyuv/convert.h"
-#include "webrtc/system_wrappers/include/clock.h"
 
-#include "talk/owt/sdk/base/nativehandlebuffer.h"
 
 namespace owt {
 namespace base {
@@ -66,7 +64,12 @@ int FFMpegDecoderImpl::AVGetBuffer2(AVCodecContext* context,
       kPixelFormatsSupported.begin(), kPixelFormatsSupported.end(),
       [context](AVPixelFormat format) { return context->pix_fmt == format; });
 
-  RTC_CHECK(pixelFormatSupported != kPixelFormatsSupported.end());
+  if (pixelFormatSupported == kPixelFormatsSupported.end()) {
+    // H.265 Main 10 is also advertised. FFmpeg owns its aligned 16-bit planes.
+    return context->pix_fmt == AV_PIX_FMT_YUV420P10LE
+               ? avcodec_default_get_buffer2(context, av_frame, flags)
+               : AVERROR(ENOSYS);
+  }
 
   // `av_frame->width` and `av_frame->height` are set by FFmpeg. These are the
   // actual image's dimensions and may be different from `context->width` and
@@ -177,10 +180,7 @@ FFMpegDecoderImpl::FFMpegDecoderImpl()
     : ffmpeg_buffer_pool_(true),
       decoded_image_callback_(nullptr),
       has_reported_init_(false),
-      has_reported_error_(false),
-      clock_(webrtc::Clock::GetRealTimeClock())  {
-  surface_handle_.reset(new D3D11VAHandle());
-}
+      has_reported_error_(false) {}
 
 FFMpegDecoderImpl::~FFMpegDecoderImpl() {
   Release();
@@ -251,40 +251,6 @@ bool FFMpegDecoderImpl::Configure(
       return false;
     }
   }
-  HRESULT hr;
-  UINT creation_flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-  m_padapter_ = nullptr;
-  static D3D_FEATURE_LEVEL feature_levels[] = {
-      D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
-      D3D_FEATURE_LEVEL_10_1 };
-
-  D3D_FEATURE_LEVEL feature_levels_out;
-
-  hr = D3D11CreateDevice(
-      nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, creation_flags, feature_levels,
-      sizeof(feature_levels) / sizeof(feature_levels[0]), D3D11_SDK_VERSION,
-      &d3d11_device_, &feature_levels_out, &d3d11_device_context_);
-  if (FAILED(hr)) {
-    RTC_LOG(LS_ERROR) << "Failed to create D3D11 device for decode output.";
-    return false;
-  }
-
-  if (d3d11_device_) {
-    hr = d3d11_device_->QueryInterface(__uuidof(ID3D11VideoDevice),
-        (void**)&d3d11_video_device_);
-    if (FAILED(hr)) {
-      RTC_LOG(LS_ERROR) << "Failed to get video device from D3D11 device.";
-      return false;
-    }
-  }
-  if (d3d11_device_context_) {
-    hr = d3d11_device_context_->QueryInterface(__uuidof(ID3D11VideoContext),
-        (void**)&d3d11_video_context_);
-    if (FAILED(hr)) {
-      RTC_LOG(LS_ERROR) << "Failed to get video context from D3D11 device context.";
-      return false;
-    }
-  }
   return true;
 }
 
@@ -298,55 +264,6 @@ int32_t FFMpegDecoderImpl::RegisterDecodeCompleteCallback(
     webrtc::DecodedImageCallback* callback) {
   decoded_image_callback_ = callback;
   return WEBRTC_VIDEO_CODEC_OK;
-}
-
-void FFMpegDecoderImpl::CreateStagingTextureIfNeeded(int width, int height) {
-  HRESULT hr = S_OK;
-  D3D11_TEXTURE2D_DESC desc = {0};
-  if (staging_texture_) {
-    D3D11_TEXTURE2D_DESC desc = {0};
-    staging_texture_->GetDesc(&desc);
-    if (desc.Width != (unsigned int)width ||
-        desc.Height != (unsigned int)height) {
-      staging_texture_.Release();
-    } else {
-      goto output;
-    }
-  }
-
-  desc.Width = (unsigned int)width;
-  desc.Height = (unsigned int)height;
-  desc.MipLevels = 1;
-  desc.ArraySize = 1;
-  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-  desc.SampleDesc.Count = 1;
-  desc.SampleDesc.Quality = 0;
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE | D3D11_CPU_ACCESS_READ;
-  desc.MiscFlags = 0;
-  desc.BindFlags = 0;
-
-  d3d11_device_->CreateTexture2D(&desc, nullptr, &staging_texture_);
-
-output:
-  D3D11_TEXTURE2D_DESC output_desc = {0};
-  staging_texture_->GetDesc(&output_desc);
-  if (output_texture_) {
-    D3D11_TEXTURE2D_DESC orig_desc = {0};
-    output_texture_->GetDesc(&orig_desc);
-    if (orig_desc.Width != (unsigned int)width ||
-        orig_desc.Height != (unsigned int)height) {
-      output_texture_.Release();
-    } else {
-      return;
-    }
-  }
-  output_desc.Usage = D3D11_USAGE_DEFAULT;
-  output_desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-  output_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-  d3d11_device_->CreateTexture2D(&output_desc, nullptr, &output_texture_);
-
-  return;
 }
 
 int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
@@ -368,7 +285,6 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
     return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
   }
 
-  int64_t decode_start_time = clock_->CurrentTime().ms_or(0);
 
   ScopedAVPacket packet = MakeScopedAVPacket();
   if (!packet) {
@@ -412,144 +328,44 @@ int32_t FFMpegDecoderImpl::Decode(const webrtc::EncodedImage& input_image,
   h265_bitstream_parser_.ParseBitstream(input_image);
   std::optional<int> qp = h265_bitstream_parser_.GetLastSliceQp();
 
-  // Obtain the `video_frame` containing the decoded image.
-  webrtc::VideoFrame* input_frame =
-      static_cast<webrtc::VideoFrame*>(av_buffer_get_opaque(av_frame_->buf[0]));
-  RTC_DCHECK(input_frame);
-  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer =
-      input_frame->video_frame_buffer();
-
-  // Instantiate Planar YUV buffer according to video frame buffer type
-  const webrtc::PlanarYuvBuffer* planar_yuv_buffer = nullptr;
-  const webrtc::PlanarYuv8Buffer* planar_yuv8_buffer = nullptr;
-  const webrtc::PlanarYuv16BBuffer* planar_yuv16_buffer = nullptr;
-  webrtc::VideoFrameBuffer::Type video_frame_buffer_type = frame_buffer->type();
-  switch (video_frame_buffer_type) {
-    case webrtc::VideoFrameBuffer::Type::kI420:
-      planar_yuv_buffer = frame_buffer->GetI420();
-      planar_yuv8_buffer =
-          reinterpret_cast<const webrtc::PlanarYuv8Buffer*>(planar_yuv_buffer);
-      break;
-    case webrtc::VideoFrameBuffer::Type::kI444:
-      planar_yuv_buffer = frame_buffer->GetI444();
-      planar_yuv8_buffer =
-          reinterpret_cast<const webrtc::PlanarYuv8Buffer*>(planar_yuv_buffer);
-      break;
-    default:
-      RTC_LOG(LS_ERROR) << "frame_buffer type: "
-                        << static_cast<int32_t>(video_frame_buffer_type)
-                        << " is not supported!";
-      ReportError();
-      return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  // When needed, FFmpeg applies cropping by moving plane pointers and adjusting
-  // frame width/height. Ensure that cropped buffers lie within the allocated
-  // memory.
-  RTC_DCHECK_LE(av_frame_->width, planar_yuv_buffer->width());
-  RTC_DCHECK_LE(av_frame_->height, planar_yuv_buffer->height());
-  switch (video_frame_buffer_type) {
-    case webrtc::VideoFrameBuffer::Type::kI420:
-    case webrtc::VideoFrameBuffer::Type::kI444: {
-      RTC_DCHECK_GE(av_frame_->data[kYPlaneIndex], planar_yuv8_buffer->DataY());
-      RTC_DCHECK_LE(
-          av_frame_->data[kYPlaneIndex] +
-              av_frame_->linesize[kYPlaneIndex] * av_frame_->height,
-          planar_yuv8_buffer->DataY() +
-              planar_yuv8_buffer->StrideY() * planar_yuv8_buffer->height());
-      RTC_DCHECK_GE(av_frame_->data[kUPlaneIndex], planar_yuv8_buffer->DataU());
-      RTC_DCHECK_LE(
-          av_frame_->data[kUPlaneIndex] +
-              av_frame_->linesize[kUPlaneIndex] *
-                  planar_yuv8_buffer->ChromaHeight(),
-          planar_yuv8_buffer->DataU() + planar_yuv8_buffer->StrideU() *
-                                            planar_yuv8_buffer->ChromaHeight());
-      RTC_DCHECK_GE(av_frame_->data[kVPlaneIndex], planar_yuv8_buffer->DataV());
-      RTC_DCHECK_LE(
-          av_frame_->data[kVPlaneIndex] +
-              av_frame_->linesize[kVPlaneIndex] *
-                  planar_yuv8_buffer->ChromaHeight(),
-          planar_yuv8_buffer->DataV() + planar_yuv8_buffer->StrideV() *
-                                            planar_yuv8_buffer->ChromaHeight());
-      break;
-    }
-    default:
-      RTC_LOG(LS_ERROR) << "frame_buffer type: "
-                        << static_cast<int32_t>(video_frame_buffer_type)
-                        << " is not supported!";
-      ReportError();
-      return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  CreateStagingTextureIfNeeded(av_frame_->width, av_frame_->height);
-  D3D11_MAPPED_SUBRESOURCE sub_resource = {0};
-  HRESULT hr = d3d11_device_context_->Map(staging_texture_, 0,  D3D11_MAP_READ_WRITE, 0, &sub_resource);
-  if (FAILED(hr)) {
-    RTC_LOG(LS_ERROR) << "Failed to map texture.";
+  auto backing = RetainDecodedFrame(av_frame_.get());
+  if (!backing)
+    return WEBRTC_VIDEO_CODEC_MEMORY;
+  // FFmpeg applies cropping by adjusting the plane pointers and visible size.
+  // Retain the decoded planes for the lifetime of the output frame. A D3D11
+  // application renderer can upload this frame on its own device.
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> visible;
+  if (av_frame_->format == AV_PIX_FMT_YUV420P) {
+    visible = webrtc::WrapI420Buffer(
+        av_frame_->width, av_frame_->height, av_frame_->data[0],
+        av_frame_->linesize[0], av_frame_->data[1], av_frame_->linesize[1],
+        av_frame_->data[2], av_frame_->linesize[2], [backing] {});
+  } else if (av_frame_->format == AV_PIX_FMT_YUV444P) {
+    visible = webrtc::WrapI444Buffer(
+        av_frame_->width, av_frame_->height, av_frame_->data[0],
+        av_frame_->linesize[0], av_frame_->data[1], av_frame_->linesize[1],
+        av_frame_->data[2], av_frame_->linesize[2], [backing] {});
+  } else if (av_frame_->format == AV_PIX_FMT_YUV420P10LE) {
+    visible = webrtc::WrapI010Buffer(
+        av_frame_->width, av_frame_->height,
+        reinterpret_cast<const uint16_t*>(av_frame_->data[0]),
+        av_frame_->linesize[0] / 2,
+        reinterpret_cast<const uint16_t*>(av_frame_->data[1]),
+        av_frame_->linesize[1] / 2,
+        reinterpret_cast<const uint16_t*>(av_frame_->data[2]),
+        av_frame_->linesize[2] / 2, [backing] {});
+  } else {
+    av_frame_unref(av_frame_.get());
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
-
-  switch (video_frame_buffer_type) {
-    case webrtc::VideoFrameBuffer::Type::kI444:
-      libyuv::I444ToARGB(av_frame_->data[kYPlaneIndex], av_frame_->linesize[kYPlaneIndex],
-                     av_frame_->data[kUPlaneIndex], av_frame_->linesize[kUPlaneIndex],
-                     av_frame_->data[kVPlaneIndex], av_frame_->linesize[kVPlaneIndex],
-                     static_cast<uint8_t*>(sub_resource.pData),
-                     sub_resource.RowPitch,
-                     av_frame_->width,
-                     av_frame_->height);
-      break;
-    case webrtc::VideoFrameBuffer::Type::kI420:
-      libyuv::I420ToARGB(av_frame_->data[kYPlaneIndex], av_frame_->linesize[kYPlaneIndex],
-                     av_frame_->data[kUPlaneIndex], av_frame_->linesize[kUPlaneIndex],
-                     av_frame_->data[kVPlaneIndex], av_frame_->linesize[kVPlaneIndex],
-                     static_cast<uint8_t*>(sub_resource.pData),
-                     sub_resource.RowPitch,
-                     av_frame_->width,
-                     av_frame_->height);
-      break;
-    default:
-      RTC_LOG(LS_ERROR) << "frame_buffer type: "
-                        << static_cast<int32_t>(video_frame_buffer_type)
-                        << " conversion is not supported!";
-      ReportError();
-      return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-  d3d11_device_context_->Unmap(staging_texture_, 0);
-
-  d3d11_device_context_->CopyResource(output_texture_, staging_texture_);
-
-  surface_handle_->texture = output_texture_.p;
-  surface_handle_->d3d11_device = d3d11_device_.p;
-  surface_handle_->d3d11_video_device = d3d11_video_device_.p;
-  surface_handle_->context = d3d11_video_context_.p;
-  surface_handle_->array_index = 0;
-  surface_handle_->side_data_size = 0;
-  surface_handle_->cursor_data_size = 0;
-  surface_handle_->decode_start = decode_start_time;
-  surface_handle_->decode_end = clock_->CurrentTime().ms_or(0);
-  // EncodedImage::bwe_stats_ was an owt-deps-webrtc fork addition carrying
-  // Cloud-gaming latency telemetry. Vanilla M151 has no such
-  // field, and that feature set was intentionally excluded from this port, so
-  // there is no source for these three values. Zeroed rather than removed so
-  // the missing telemetry stays visible to whoever re-adds GPRA.
-  surface_handle_->start_duration = 0;
-  surface_handle_->last_duration = 0;
-  surface_handle_->packet_loss = 0;
-  surface_handle_->frame_size = input_image.size();
-  webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-            webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
-                (void*)surface_handle_.get(), av_frame_->width, av_frame_->height);
-  webrtc::VideoFrame decoded_frame(buffer, input_image.RtpTimestamp(), 0,
-          webrtc::kVideoRotation_0);
+  webrtc::VideoFrame decoded_frame(visible, input_image.RtpTimestamp(), 0,
+                                   webrtc::kVideoRotation_0);
   decoded_frame.set_ntp_time_ms(input_image.ntp_time_ms_);
   // M151 renamed VideoFrame::set_timestamp -> set_rtp_timestamp.
   decoded_frame.set_rtp_timestamp(input_image.RtpTimestamp());
   decoded_image_callback_->Decoded(decoded_frame, std::nullopt, qp);
 
-  // Stop referencing it, possibly freeing `input_frame`.
   av_frame_unref(av_frame_.get());
-  input_frame = nullptr;
 
   return WEBRTC_VIDEO_CODEC_OK;
 }

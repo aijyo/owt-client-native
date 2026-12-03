@@ -3,18 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "talk/owt/sdk/base/nativehandlebuffer.h"
-#include "talk/owt/sdk/base/nativehandlebuffer.h"
 #include "talk/owt/sdk/base/linux/msdkvideodecoder.h"
-#include "webrtc/api/scoped_refptr.h"
+#include "webrtc/api/make_ref_counted.h"
+#include "webrtc/modules/video_coding/include/video_error_codes.h"
 #include "webrtc/rtc_base/logging.h"
-#include "webrtc/rtc_base/ref_counted_object.h"
 #include "msdkcommon.h"
 #include "msdkvideobase.h"
-#include "msdkvideodecoder.h"
+#include <mfxvp8.h>
 #include "vaapi_allocator.h"
 #include "xwindownativeframe.h"
 
 #define MSDK_BS_INIT_SIZE (1024 * 1024)
+#include <sstream>
 #include <iostream>
 #include <fstream>
 #include <sys/time.h>
@@ -24,29 +24,6 @@ using namespace std;
 namespace owt {
 namespace base {
 
-static mfxU16 msdk_atomic_add16(volatile mfxU16 *mem, mfxU16 val) {
-  asm volatile ("lock; xaddw %0,%1"
-                : "=r" (val), "=m" (*mem)
-                : "0" (val), "m" (*mem)
-                : "memory", "cc");
-  return val;
-}
-
-
-mfxU16 msdk_atomic_inc16(volatile mfxU16 *pVariable) {
-  return msdk_atomic_add16(pVariable, 1) + 1;
-}
-
-/* Thread-safe 16-bit variable decrementing */
-mfxU16 msdk_atomic_dec16(volatile mfxU16 *pVariable) {
-  return msdk_atomic_add16(pVariable, (mfxU16)-1) + 1;
-}
-
-void ReturnBuffer(void * data, unsigned int nIndex) {
-  MsdkVideoDecoder *pMsdkVideoDec = (MsdkVideoDecoder *) data;
-  msdk_atomic_dec16(&( pMsdkVideoDec->pmsdkDecSurfaces[nIndex].render_lock));
-}
-
 MsdkVideoDecoder::MsdkVideoDecoder()
     : inited_(false),
       frame_allocator_(nullptr),
@@ -55,11 +32,10 @@ MsdkVideoDecoder::MsdkVideoDecoder()
       video_param_extracted_(false),
       bit_stream_offset_(0),
       search_start(0),
-      decoder_thread_(new webrtc::Thread(webrtc::SocketServer::CreateDefault())),
+      decoder_thread_(webrtc::Thread::Create()),
       decoder_session_(nullptr),
       decoder_(nullptr),
       callback_(nullptr) {
-  pmsdkDecSurfaces = nullptr,
   video_parameter_.reset(new mfxVideoParam);
   memset(video_parameter_.get(), 0, sizeof(mfxVideoParam));
   memset(&allocate_response_, 0, sizeof(mfxFrameAllocResponse));
@@ -69,53 +45,19 @@ MsdkVideoDecoder::MsdkVideoDecoder()
 }
 
 MsdkVideoDecoder::~MsdkVideoDecoder() {
-  if (decoder_) {
-    decoder_->Close();
-    delete decoder_;
-    decoder_ = nullptr;
-  }
-
-  if (decoder_session_) {
-    MsdkVideoSession* msdkSession = MsdkVideoSession::get();
-    if (msdkSession)
-      msdkSession->destroySession(decoder_session_);
-    decoder_session_ = nullptr;
-  }
-
-  MSDK_SAFE_DELETE_ARRAY(input_surfaces_);
-  if (frame_allocator_)
-    frame_allocator_->Free(frame_allocator_->pthis, &allocate_response_);
-
-  video_parameter_.reset();
-
-  if (bit_stream_ && bit_stream_->Data) {
-    free(bit_stream_->Data);
-    bit_stream_->Data = nullptr;
-  }
-  bit_stream_.reset();
-
-  if (decoder_thread_.get() != nullptr) {
-    decoder_thread_->Stop();
-    decoder_thread_.reset();
-  }
+  Release();
+  decoder_thread_->Stop();
 }
 
-int32_t MsdkVideoDecoder::InitDecode(const webrtc::VideoCodec* codec_settings,
-                                     int32_t number_of_cores) {
-  if (codec_settings == nullptr) {
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  if (inited_) {
-    return WEBRTC_VIDEO_CODEC_OK;
-  }
-
-  if (&codec_settings_ != codec_settings)
-    codec_settings_ = *codec_settings;
-
-  return decoder_thread_->Invoke<int32_t>(
-      RTC_FROM_HERE,
-      rtc::Bind(&MsdkVideoDecoder::InitDecodeOnDecoderThread, this));
+bool MsdkVideoDecoder::Configure(const Settings& settings) {
+  return decoder_thread_->BlockingCall([this, codec = settings.codec_type()] {
+    ReleaseOnDecoderThread();
+    codec_type_ = codec;
+    if (InitDecodeOnDecoderThread() == WEBRTC_VIDEO_CODEC_OK)
+      return true;
+    ReleaseOnDecoderThread();
+    return false;
+  });
 }
 
 int32_t MsdkVideoDecoder::InitDecodeOnDecoderThread() {
@@ -167,30 +109,25 @@ int32_t MsdkVideoDecoder::InitDecodeOnDecoderThread() {
   bit_stream_->Data = new mfxU8[MSDK_BS_INIT_SIZE];
   bit_stream_->MaxLength = MSDK_BS_INIT_SIZE;
 
-  // Run the initialization of MSDK H264 decoder.
-  if (InitVideoDecoder() == WEBRTC_VIDEO_CODEC_ERROR) {
-    RTC_LOG(LS_ERROR) << "Init MSDK H264 decoder failed.";
-    return WEBRTC_VIDEO_CODEC_ERROR;
+  switch (codec_type_) {
+    case webrtc::kVideoCodecH264:
+      video_parameter_->mfx.CodecId = MFX_CODEC_AVC;
+      break;
+    case webrtc::kVideoCodecH265:
+      video_parameter_->mfx.CodecId = MFX_CODEC_HEVC;
+      break;
+    case webrtc::kVideoCodecVP8:
+      video_parameter_->mfx.CodecId = MFX_CODEC_VP8;
+      break;
+    default:
+      return WEBRTC_VIDEO_CODEC_ERROR;
   }
-
-  if (codec_settings_.codecType == webrtc::VideoCodecType::kVideoCodecH264) {
-    video_parameter_->mfx.CodecId = MFX_CODEC_AVC;
-
-  } else if (codec_settings_.codecType == webrtc::kVideoCodecH265) {
-    video_parameter_->mfx.CodecId = MFX_CODEC_HEVC;
-  }
-
   inited_ = true;
-  return WEBRTC_VIDEO_CODEC_OK;
-}
-
-int32_t MsdkVideoDecoder::InitVideoDecoder() {
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
 int32_t MsdkVideoDecoder::Decode(
     const webrtc::EncodedImage& input_image,
-    bool missing_frames,
     int64_t render_time_ms) {
 
   if (!inited_) {
@@ -205,9 +142,8 @@ int32_t MsdkVideoDecoder::Decode(
   // 4. Invoke the callback to send decoded image to video sink.
   ReadFromInputStream(bit_stream_.get(), input_image.data(),
                       input_image.size());
-  if (input_image._completeFrame){
-      bit_stream_->DataFlag = MFX_BITSTREAM_COMPLETE_FRAME;
-  }
+  // M151 delivers a complete encoded frame to VideoDecoder::Decode.
+  bit_stream_->DataFlag = MFX_BITSTREAM_COMPLETE_FRAME;
   mfxStatus sts = MFX_ERR_NONE;
   // First try to extract the video parameters from the frame after the
   // initialization
@@ -241,6 +177,15 @@ int32_t MsdkVideoDecoder::Decode(
         return WEBRTC_VIDEO_CODEC_ERROR;
       }
 
+      // A renderer may retain a surface across decoder Release or reconfigure.
+      // Keep its original allocator response alive with the last frame lease.
+      surface_pool_ = std::shared_ptr<msdkFrameSurface2[]>(
+          new msdkFrameSurface2[allocate_response_.NumFrameActual],
+          [allocator = frame_allocator_,
+           response = allocate_response_](msdkFrameSurface2* pool) mutable {
+            allocator->Free(allocator->pthis, &response);
+            delete[] pool;
+          });
       // Allocate both the input and output surfaces.
       input_surfaces_ = new mfxFrameSurface1[allocate_response_.NumFrameActual];
       if (nullptr == input_surfaces_) {
@@ -249,20 +194,13 @@ int32_t MsdkVideoDecoder::Decode(
       }
 
 
-      pmsdkDecSurfaces  = new msdkFrameSurface2[allocate_response_.NumFrameActual];
-      if (nullptr == pmsdkDecSurfaces) {
-        RTC_LOG(LS_ERROR) << "Failed allocating input surfaces.";
-        return WEBRTC_VIDEO_CODEC_ERROR;
-      }
       for (int i = 0; i < allocate_response_.NumFrameActual; i++) {
         memset(&(input_surfaces_[i]), 0, sizeof(mfxFrameSurface1));
         MSDK_MEMCPY_VAR(input_surfaces_[i].Info,
                         &(video_parameter_->mfx.FrameInfo),
                         sizeof(mfxFrameInfo));
         input_surfaces_[i].Data.MemId = allocate_response_.mids[i];
-        pmsdkDecSurfaces[i].frame = &input_surfaces_[i];
-        pmsdkDecSurfaces[i].render_lock =0;
-          
+        surface_pool_[i].frame = &input_surfaces_[i];
       }
 
       // Finally we're done with all configurations and we're OK to init the
@@ -287,10 +225,10 @@ int32_t MsdkVideoDecoder::Decode(
 
   while (true) {
 more_surface:
-    mfxU16 moreIdx =
-        DecGetFreeSurface2(pmsdkDecSurfaces, allocate_response_.NumFrameActual);
-    if (moreIdx != MSDK_INVALID_SURF_IDX) {
-      moreFreeSurf = &input_surfaces_[moreIdx];
+  mfxU16 moreIdx = DecGetFreeSurface2(surface_pool_.get(),
+                                      allocate_response_.NumFrameActual);
+  if (moreIdx != MSDK_INVALID_SURF_IDX) {
+    moreFreeSurf = &input_surfaces_[moreIdx];
     } else {
       return WEBRTC_VIDEO_CODEC_ERROR;
     }
@@ -313,33 +251,31 @@ retry:
         }
         VADisplay dpy = (MsdkVideoSession::get())->GetVADisplay();
         if (callback_) {
-          NativeXWindowSurfaceHandle* xwindow_context =
-              new NativeXWindowSurfaceHandle;
-          uint32_t bufid = 600;
-          if(pmsdkDecSurfaces){
-             for(mfxU16 i=0; i< allocate_response_.NumFrameActual; i++ )
-             {
-                if(pmsdkDecSurfaces[i].frame->Data.MemId == pOutputSurface->Data.MemId)
-                {
-                     msdk_atomic_inc16(&(pmsdkDecSurfaces[i].render_lock));
-                     bufid = i;
-		     break;
-                }
-             }
-          }
-          xwindow_context->display_  = dpy;
-          xwindow_context->surface_  = *memId->m_surface;
-          xwindow_context->width_    = pOutputSurface->Info.CropW;
-          xwindow_context->height_   = pOutputSurface->Info.CropH;
-          xwindow_context->frameno   = frame_num;
-          xwindow_context->bufferid  = bufid;
-	  xwindow_context->data      = this; 
-          xwindow_context->pfnReturnBuffer = reinterpret_cast<void *>(ReturnBuffer);
-         
-          webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-              webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
-                  (void*)xwindow_context, pOutputSurface->Info.CropW,
-                  pOutputSurface->Info.CropH);
+          mfxU16 index = 0;
+          while (index < allocate_response_.NumFrameActual &&
+                 surface_pool_[index].frame->Data.MemId !=
+                     pOutputSurface->Data.MemId)
+            ++index;
+          if (index == allocate_response_.NumFrameActual)
+            return WEBRTC_VIDEO_CODEC_ERROR;
+          ++surface_pool_[index].render_lock;
+          auto surface = std::shared_ptr<NativeXWindowSurfaceHandle>(
+              new NativeXWindowSurfaceHandle{},
+              [pool = surface_pool_,
+               index](NativeXWindowSurfaceHandle* handle) {
+                --pool[index].render_lock;
+                delete handle;
+              });
+          surface->display_ = dpy;
+          surface->surface_ = *memId->m_surface;
+          surface->width_ = pOutputSurface->Info.CropW;
+          surface->height_ = pOutputSurface->Info.CropH;
+          surface->frameno = frame_num;
+          surface->bufferid = index;
+          auto buffer = webrtc::make_ref_counted<NativeHandleBuffer>(
+              std::move(surface), pOutputSurface->Info.CropW,
+              pOutputSurface->Info.CropH,
+              NativeHandleBuffer::Layout::kVaSurface);
           webrtc::VideoFrame decoded_frame(buffer, input_image.RtpTimestamp(), 0,
                                            webrtc::kVideoRotation_0);
           decoded_frame.set_ntp_time_ms(input_image.ntp_time_ms_);
@@ -370,18 +306,31 @@ int32_t MsdkVideoDecoder::RegisterDecodeCompleteCallback(
 }
 
 int32_t MsdkVideoDecoder::Release() {
-  if (inited_)
-    WipeMfxBitstream(bit_stream_.get());
-
-  if (decoder_)
-    decoder_->Close();
-
-  MSDK_SAFE_DELETE_ARRAY(input_surfaces_);
-  if (frame_allocator_ != nullptr)
-    frame_allocator_->Free(frame_allocator_->pthis, &allocate_response_);
-
-  inited_ = false;
+  decoder_thread_->BlockingCall([this] { ReleaseOnDecoderThread(); });
   return WEBRTC_VIDEO_CODEC_OK;
+}
+
+void MsdkVideoDecoder::ReleaseOnDecoderThread() {
+  if (decoder_) {
+    decoder_->Close();
+    delete decoder_;
+    decoder_ = nullptr;
+  }
+  MSDK_SAFE_DELETE_ARRAY(input_surfaces_);
+  surface_pool_.reset();
+  allocate_response_ = {};
+  if (decoder_session_) {
+    MsdkVideoSession::get()->destroySession(decoder_session_);
+    decoder_session_ = nullptr;
+  }
+  frame_allocator_.reset();
+  if (bit_stream_) {
+    WipeMfxBitstream(bit_stream_.get());
+    bit_stream_.reset();
+  }
+  *video_parameter_ = {};
+  video_param_extracted_ = false;
+  inited_ = false;
 }
 
 mfxStatus MsdkVideoDecoder::ExtendMfxBitstream(mfxBitstream* pBitstream,
@@ -446,10 +395,11 @@ mfxU16 MsdkVideoDecoder::DecGetFreeSurfaceIndex2(msdkFrameSurface2* pSurfacesPoo
                                                 mfxU16 nPoolSize) {
   if (pSurfacesPool)
     for (mfxU16 i = 0; i < nPoolSize; i++) {
-      if (0 == pSurfacesPool[i].frame->Data.Locked && (pSurfacesPool[i].render_lock ==0) ) {
-         search_start = i+1;
-         if(search_start >= nPoolSize)
-            search_start = 0;
+      if (0 == pSurfacesPool[i].frame->Data.Locked &&
+          (pSurfacesPool[i].render_lock.load() == 0)) {
+        search_start = i + 1;
+        if (search_start >= nPoolSize)
+          search_start = 0;
         return i;
       }
     }

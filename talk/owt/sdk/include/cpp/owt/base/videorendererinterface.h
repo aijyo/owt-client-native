@@ -58,7 +58,11 @@ struct OWT_EXPORT VideoBuffer {
   Resolution resolution;
   // Buffer type
   VideoBufferType type;
+  /// Keeps SDK-provided native handles and their texture alive with the buffer.
+  std::shared_ptr<void> native_owner = nullptr;
   ~VideoBuffer() {
+    if (native_owner)
+      return;
     if (type != VideoBufferType::kD3D11)
       delete[] buffer;
     else

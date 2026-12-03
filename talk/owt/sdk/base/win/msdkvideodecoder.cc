@@ -563,7 +563,8 @@ retry:
           // renderer to correctly setup the video processor input view.
           webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
               webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
-                  (void*)surface_handle_.get(), frame_info.CropW, frame_info.CropH);
+                  surface_handle_.get(), frame_info.CropW, frame_info.CropH,
+                  NativeHandleBuffer::Layout::kD3D11Image);
           webrtc::VideoFrame decoded_frame(buffer, inputImage.RtpTimestamp(), 0,
                                            webrtc::kVideoRotation_0);
           decoded_frame.set_ntp_time_ms(inputImage.ntp_time_ms_);

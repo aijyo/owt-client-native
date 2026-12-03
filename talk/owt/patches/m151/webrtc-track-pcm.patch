@@ -1,0 +1,722 @@
+diff --git a/api/BUILD.gn b/api/BUILD.gn
+index ac60d88..759487a 100644
+--- a/api/BUILD.gn
++++ b/api/BUILD.gn
+@@ -176,4 +176,5 @@ rtc_library("media_stream_interface") {
+     "../rtc_base/system:rtc_export",
+     "audio:audio_processing_statistics",
++    "audio:track_audio_processing",
+     "video:recordable_encoded_frame",
+     "video:video_frame",
+diff --git a/api/audio/BUILD.gn b/api/audio/BUILD.gn
+index 199c78a..b9207bb 100644
+--- a/api/audio/BUILD.gn
++++ b/api/audio/BUILD.gn
+@@ -38,4 +38,16 @@ if (rtc_include_internal_audio_device) {
+ }
+ 
++rtc_library("track_audio_processing") {
++  visibility = [ "*" ]
++  sources = [
++    "track_audio_processing.cc",
++    "track_audio_processing.h",
++  ]
++  deps = [
++    ":audio_processing",
++    "../../rtc_base/system:rtc_export",
++  ]
++}
++
+ rtc_library("audio_frame_api") {
+   visibility = [ "*" ]
+diff --git a/api/audio/track_audio_processing.cc b/api/audio/track_audio_processing.cc
+new file mode 100644
+index 0000000..ef41ca5
+--- /dev/null
++++ b/api/audio/track_audio_processing.cc
+@@ -0,0 +1,90 @@
++/*
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file in the root of the source tree.
++ */
++
++#include "api/audio/track_audio_processing.h"
++
++#include <utility>
++
++namespace webrtc {
++std::atomic<size_t> TrackAudioProcessing::populated_{0};
++std::atomic<size_t> TrackAudioProcessing::populated_branches_{0};
++
++TrackAudioProcessing::~TrackAudioProcessing() {
++  if (counted_)
++    --populated_;
++  if (branch_counted_)
++    --populated_branches_;
++}
++
++void TrackAudioProcessing::Set(std::weak_ptr<TrackAudioProcessor> processor) {
++  std::lock_guard lock(mutex_);
++  bool live = !processor.expired();
++  if (live != counted_) {
++    if (live)
++      ++populated_;
++    else
++      --populated_;
++    counted_ = live;
++  }
++  processor_ = std::move(processor);
++}
++
++std::shared_ptr<TrackAudioProcessor> TrackAudioProcessing::Get() const {
++  std::lock_guard lock(mutex_);
++  return processor_.lock();
++}
++
++void TrackAudioProcessing::ClearIf(const TrackAudioProcessor* processor) {
++  std::shared_ptr<TrackAudioProcessor> current;
++  {
++    std::lock_guard lock(mutex_);
++    current = processor_.lock();
++    if (counted_ && current.get() == processor) {
++      processor_.reset();
++      counted_ = false;
++      --populated_;
++    }
++  }
++}
++
++void TrackAudioProcessing::SetCaptureBranch(std::weak_ptr<TrackCaptureBranch> branch) {
++  std::lock_guard lock(mutex_);
++  bool live = !branch.expired();
++  if (live != branch_counted_) {
++    if (live)
++      ++populated_branches_;
++    else
++      --populated_branches_;
++    branch_counted_ = live;
++  }
++  branch_ = std::move(branch);
++}
++
++std::shared_ptr<TrackCaptureBranch> TrackAudioProcessing::GetCaptureBranch() const {
++  std::lock_guard lock(mutex_);
++  return branch_.lock();
++}
++
++void TrackAudioProcessing::ClearCaptureBranchIf(const TrackCaptureBranch* branch) {
++  std::shared_ptr<TrackCaptureBranch> current;
++  {
++    std::lock_guard lock(mutex_);
++    current = branch_.lock();
++    if (branch_counted_ && current.get() == branch) {
++      branch_.reset();
++      branch_counted_ = false;
++      --populated_branches_;
++    }
++  }
++}
++
++bool TrackAudioProcessing::AnyCaptureBranches() {
++  return populated_branches_.load(std::memory_order_acquire) != 0;
++}
++
++bool TrackAudioProcessing::Any() {
++  return populated_.load(std::memory_order_acquire) != 0;
++}
++}  // namespace webrtc
+diff --git a/api/audio/track_audio_processing.h b/api/audio/track_audio_processing.h
+new file mode 100644
+index 0000000..4fa1c41
+--- /dev/null
++++ b/api/audio/track_audio_processing.h
+@@ -0,0 +1,65 @@
++/*
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file in the root of the source tree.
++ */
++
++#ifndef API_AUDIO_TRACK_AUDIO_PROCESSING_H_
++#define API_AUDIO_TRACK_AUDIO_PROCESSING_H_
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++
++#include "api/audio/audio_processing.h"
++#include "rtc_base/system/rtc_export.h"
++
++namespace webrtc {
++class AudioFrame;
++
++class TrackAudioProcessor {
++ public:
++  virtual ~TrackAudioProcessor() = default;
++  virtual void Process(AudioFrame& frame) = 0;
++};
++
++// Independent pre-APM path for a native capture source. ProcessCapture owns
++// this block's processing through APM. Render/capture may run concurrently.
++class TrackCaptureBranch {
++ public:
++  virtual ~TrackCaptureBranch() = default;
++  virtual void ProcessCapture(AudioFrame& frame, uint32_t delay_ms,
++                              bool key_pressed,
++                              const std::shared_ptr<const AudioProcessing::Config>& active_config) = 0;
++  virtual void AnalyzeRender(const int16_t* data, int sample_rate_hz,
++                             size_t channels, size_t frames) = 0;
++};
++
++// One slot per source. Owners can detach without retaining a stream or
++// overwriting another owner's newer registration. Only in-flight calls take
++// a strong reference to the processor.
++class RTC_EXPORT TrackAudioProcessing {
++ public:
++  ~TrackAudioProcessing();
++  void Set(std::weak_ptr<TrackAudioProcessor> processor);
++  std::shared_ptr<TrackAudioProcessor> Get() const;
++  void ClearIf(const TrackAudioProcessor* processor);
++  void SetCaptureBranch(std::weak_ptr<TrackCaptureBranch> branch);
++  std::shared_ptr<TrackCaptureBranch> GetCaptureBranch() const;
++  void ClearCaptureBranchIf(const TrackCaptureBranch* branch);
++  static bool Any();
++  static bool AnyCaptureBranches();
++
++ private:
++  mutable std::mutex mutex_;
++  std::weak_ptr<TrackAudioProcessor> processor_;
++  bool counted_ = false;
++  std::weak_ptr<TrackCaptureBranch> branch_;
++  bool branch_counted_ = false;
++  static std::atomic<size_t> populated_;
++  static std::atomic<size_t> populated_branches_;
++};
++
++}  // namespace webrtc
++#endif  // API_AUDIO_TRACK_AUDIO_PROCESSING_H_
+diff --git a/api/call/audio_sink.h b/api/call/audio_sink.h
+index fec2659..6affc2a 100644
+--- a/api/call/audio_sink.h
++++ b/api/call/audio_sink.h
+@@ -15,6 +15,10 @@
+ #include <stdint.h>
+ 
++#include <memory>
++
+ namespace webrtc {
+ 
++class TrackAudioProcessor;
++
+ // Represents a simple push audio sink.
+ class AudioSinkInterface {
+@@ -41,4 +45,6 @@ class AudioSinkInterface {
+   };
+ 
++  virtual std::shared_ptr<TrackAudioProcessor> GetTrackAudioProcessor() const { return nullptr; }
++
+   virtual void OnData(const Data& audio) = 0;
+ };
+diff --git a/api/media_stream_interface.h b/api/media_stream_interface.h
+index 20a3443..3a5b6b5 100644
+--- a/api/media_stream_interface.h
++++ b/api/media_stream_interface.h
+@@ -26,4 +26,5 @@
+ 
+ #include "api/audio/audio_processing_statistics.h"
++#include "api/audio/track_audio_processing.h"
+ #include "api/audio_options.h"
+ #include "api/ref_count.h"
+@@ -279,4 +280,12 @@ class RTC_EXPORT AudioSourceInterface : public MediaSourceInterface {
+   // audio network adaptation on the source is the wrong layer of abstraction).
+   virtual const AudioOptions options() const;
++
++  std::shared_ptr<TrackAudioProcessing> track_audio_processing() const {
++    return track_processing_;
++  }
++
++ private:
++  const std::shared_ptr<TrackAudioProcessing> track_processing_ =
++      std::make_shared<TrackAudioProcessing>();
+ };
+ 
+diff --git a/audio/BUILD.gn b/audio/BUILD.gn
+index 293104c..b7ab124 100644
+--- a/audio/BUILD.gn
++++ b/audio/BUILD.gn
+@@ -60,4 +60,5 @@ rtc_library("audio") {
+     "../api/audio:audio_mixer_api",
+     "../api/audio:audio_processing",
++    "../api/audio:track_audio_processing",
+     "../api/audio_codecs:audio_codecs_api",
+     "../api/crypto:frame_decryptor_interface",
+diff --git a/audio/audio_state.cc b/audio/audio_state.cc
+index 5024e8a..3374f2c 100644
+--- a/audio/audio_state.cc
++++ b/audio/audio_state.cc
+@@ -164,4 +164,9 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
+ }
+ 
++void AudioState::SetTrackProcessingConfig(const AudioProcessing::Config& config) {
++  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  audio_transport_.SetTrackProcessingConfig(config);
++}
++
+ void AudioState::SetStereoChannelSwapping(bool enable) {
+   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+diff --git a/audio/audio_state.h b/audio/audio_state.h
+index f898f56..6ab5c27 100644
+--- a/audio/audio_state.h
++++ b/audio/audio_state.h
+@@ -50,4 +50,5 @@ class AudioState : public webrtc::AudioState {
+ 
+   void SetStereoChannelSwapping(bool enable) override;
++  void SetTrackProcessingConfig(const AudioProcessing::Config& config) override;
+ 
+   AudioDeviceModule* audio_device_module() const {
+diff --git a/audio/audio_transport_impl.cc b/audio/audio_transport_impl.cc
+index 11b118d..9ef3887 100644
+--- a/audio/audio_transport_impl.cc
++++ b/audio/audio_transport_impl.cc
+@@ -82,4 +82,17 @@ void ProcessCaptureFrame(uint32_t delay_ms,
+ }
+ 
++// Fast path when no track processing is active.
++void FanOut(const std::vector<AudioSender*>& senders,
++            std::unique_ptr<AudioFrame> frame) {
++  if (senders.empty())
++    return;
++  for (size_t i = 1; i < senders.size(); ++i) {
++    auto copy = std::make_unique<AudioFrame>();
++    copy->CopyFrom(*frame);
++    senders[i]->SendAudioData(std::move(copy));
++  }
++  senders.front()->SendAudioData(std::move(frame));
++}
++
+ // Resample audio in `frame` to given sample rate preserving the
+ // channel count and place the result in `destination`.
+@@ -117,4 +130,6 @@ AudioTransportImpl::AudioTransportImpl(
+       mixer_(mixer) {
+   RTC_DCHECK(mixer);
++  SetTrackProcessingConfig(audio_processing_ ? audio_processing_->GetConfig()
++                                            : AudioProcessing::Config{});
+ }
+ 
+@@ -181,4 +196,14 @@ int32_t AudioTransportImpl::RecordedDataIsAvailable(
+   voe::RemixAndResample(source, sample_rate, &capture_resampler_,
+                         audio_frame.get());
++  // OWT's native path is synchronous. A branch must see device PCM before
++  // the shared APM edits it. Preserve the regular asynchronous path for all
++  // other sources and suppress branch outputs until raw PCM is available.
++  if (!async_audio_processing_ && TrackAudioProcessing::AnyCaptureBranches()) {
++    if (estimated_capture_time_ns)
++      audio_frame->set_absolute_capture_timestamp_ms(*estimated_capture_time_ns / 1000000);
++    SendProcessedData(std::move(audio_frame),
++                      CaptureInput{audio_delay_milliseconds, key_pressed, swap_stereo_channels});
++    return 0;
++  }
+   ProcessCaptureFrame(audio_delay_milliseconds, key_pressed,
+                       swap_stereo_channels, audio_processing_,
+@@ -200,19 +225,93 @@ int32_t AudioTransportImpl::RecordedDataIsAvailable(
+ 
+ void AudioTransportImpl::SendProcessedData(
+-    std::unique_ptr<AudioFrame> audio_frame) {
++    std::unique_ptr<AudioFrame> audio_frame, std::optional<CaptureInput> raw) {
+   TRACE_EVENT0("webrtc", "AudioTransportImpl::SendProcessedData");
+   RTC_DCHECK_GT(audio_frame->samples_per_channel_, 0);
+-  MutexLock lock(&capture_lock_);
+-  if (audio_senders_.empty())
+-    return;
++  struct Group {
++    std::shared_ptr<TrackAudioProcessing> slot;
++    std::shared_ptr<TrackAudioProcessor> processor;
++    std::shared_ptr<TrackCaptureBranch> branch;
++    std::unique_ptr<AudioFrame> edited;
++  };
++  struct Recipient {
++    AudioSender::Binding binding;
++    size_t group;
++  };
++  std::shared_ptr<const AudioProcessing::Config> config;
++  std::vector<Group> groups;
++  std::vector<Recipient> recipients;
++  {
++    MutexLock lock(&capture_lock_);
++    if (!raw && !TrackAudioProcessing::Any() && !TrackAudioProcessing::AnyCaptureBranches()) {
++      FanOut(audio_senders_, std::move(audio_frame));
++      return;
++    }
++    config = track_config_;
++    bool has_processor = false;
++    for (auto* sender : audio_senders_) {
++      auto binding = sender->track_binding();
++      auto group = std::find_if(groups.begin(), groups.end(),
++          [&](const Group& item) { return item.slot == binding->slot; });
++      const size_t index = group - groups.begin();
++      if (group == groups.end()) {
++        auto processor = binding->slot ? binding->slot->Get() : nullptr;
++        auto branch = binding->slot ? binding->slot->GetCaptureBranch() : nullptr;
++        has_processor |= processor != nullptr || branch != nullptr;
++        groups.push_back({binding->slot, std::move(processor), std::move(branch), nullptr});
++      }
++      recipients.push_back({std::move(binding), index});
++    }
++    if (!has_processor && !raw) {
++      FanOut(audio_senders_, std::move(audio_frame));
++      return;
++    }
++  }
+ 
+-  auto it = audio_senders_.begin();
+-  while (++it != audio_senders_.end()) {
+-    auto audio_frame_copy = std::make_unique<AudioFrame>();
+-    audio_frame_copy->CopyFrom(*audio_frame);
+-    (*it)->SendAudioData(std::move(audio_frame_copy));
++  // No sender or source lock can span an application callback. Keep only
++  // source registrations and immutable binding tokens alive while unlocked.
++  bool needs_shared = groups.empty();
++  for (auto& group : groups) {
++    if (group.branch) {
++      if (!raw)
++        continue;  // A branch registered after capture; wait for fresh raw PCM.
++      group.edited = std::make_unique<AudioFrame>();
++      group.edited->CopyFrom(*audio_frame);
++      group.branch->ProcessCapture(*group.edited, raw->delay_ms, raw->key_pressed, config);
++      if (raw->swap_stereo)
++        AudioFrameOperations::SwapStereoChannels(group.edited.get());
++    } else {
++      needs_shared = true;
++    }
++  }
++  if (raw && needs_shared) {
++    ProcessCaptureFrame(raw->delay_ms, raw->key_pressed, raw->swap_stereo,
++                        audio_processing_, audio_frame.get());
++  }
++  for (auto& group : groups) {
++    if (!group.processor || (group.branch && !group.edited))
++      continue;
++    if (!group.edited) {
++      group.edited = std::make_unique<AudioFrame>();
++      group.edited->CopyFrom(*audio_frame);
++    }
++    if (!group.edited->muted())
++      group.processor->Process(*group.edited);
++  }
++  MutexLock lock(&capture_lock_);
++  for (auto* sender : audio_senders_) {
++    const auto binding = sender->track_binding();
++    auto recipient = std::find_if(recipients.begin(), recipients.end(),
++        [&](const Recipient& item) { return item.binding == binding; });
++    if (recipient == recipients.end())
++      continue;
++    const auto& group = groups[recipient->group];
++    if ((group.branch && !group.edited) ||
++        (group.slot && (group.slot->Get() != group.processor ||
++                        group.slot->GetCaptureBranch() != group.branch)))
++      continue;
++    auto copy = std::make_unique<AudioFrame>();
++    copy->CopyFrom(group.edited ? *group.edited : *audio_frame);
++    sender->SendIfBound(binding, std::move(copy));
+   }
+-  // Send the original frame to the first stream w/o copying.
+-  (*audio_senders_.begin())->SendAudioData(std::move(audio_frame));
+ }
+ 
+@@ -262,3 +361,5 @@ int32_t AudioTransportImpl::NeedMorePlayData(const size_t nSamples,
+   nSamplesOut = resampled.size();
++  if (TrackAudioProcessing::AnyCaptureBranches())
++    AnalyzeTrackRender(resampled.data().data(), samplesPerSec, nChannels, nSamples);
+   return 0;
+ }
+@@ -294,4 +395,26 @@ void AudioTransportImpl::PullRenderData(int bits_per_sample,
+ }
+ 
++void AudioTransportImpl::AnalyzeTrackRender(const int16_t* data, int rate,
++                                           size_t channels, size_t frames) {
++  std::vector<std::shared_ptr<TrackCaptureBranch>> branches;
++  {
++    MutexLock lock(&capture_lock_);
++    for (auto* sender : audio_senders_) {
++      auto slot = sender->track_binding()->slot;
++      auto branch = slot ? slot->GetCaptureBranch() : nullptr;
++      if (branch && std::find(branches.begin(), branches.end(), branch) == branches.end())
++        branches.push_back(std::move(branch));
++    }
++  }
++  for (const auto& branch : branches)
++    branch->AnalyzeRender(data, rate, channels, frames);
++}
++
++void AudioTransportImpl::SetTrackProcessingConfig(const AudioProcessing::Config& config) {
++  auto snapshot = std::make_shared<const AudioProcessing::Config>(config);
++  MutexLock lock(&capture_lock_);
++  track_config_ = std::move(snapshot);
++}
++
+ void AudioTransportImpl::UpdateAudioSenders(std::vector<AudioSender*> senders,
+                                             int send_sample_rate_hz,
+diff --git a/audio/audio_transport_impl.h b/audio/audio_transport_impl.h
+index 53f1935..110f488 100644
+--- a/audio/audio_transport_impl.h
++++ b/audio/audio_transport_impl.h
+@@ -90,7 +90,16 @@ class AudioTransportImpl : public AudioTransport {
+                           size_t send_num_channels);
+   void SetStereoChannelSwapping(bool enable);
++  void SetTrackProcessingConfig(const AudioProcessing::Config& config);
+ 
+  private:
+-  void SendProcessedData(std::unique_ptr<AudioFrame> audio_frame);
++  struct CaptureInput {
++    uint32_t delay_ms;
++    bool key_pressed;
++    bool swap_stereo;
++  };
++  void SendProcessedData(std::unique_ptr<AudioFrame> audio_frame,
++                         std::optional<CaptureInput> raw = std::nullopt);
++  void AnalyzeTrackRender(const int16_t* data, int rate, size_t channels,
++                          size_t frames);
+ 
+   // Shared.
+@@ -103,4 +112,5 @@ class AudioTransportImpl : public AudioTransport {
+ 
+   mutable Mutex capture_lock_;
++  std::shared_ptr<const AudioProcessing::Config> track_config_ RTC_GUARDED_BY(capture_lock_);
+   std::vector<AudioSender*> audio_senders_ RTC_GUARDED_BY(capture_lock_);
+   int send_sample_rate_hz_ RTC_GUARDED_BY(capture_lock_) = 8000;
+diff --git a/audio/channel_receive.cc b/audio/channel_receive.cc
+index 2f892c4..736c77e 100644
+--- a/audio/channel_receive.cc
++++ b/audio/channel_receive.cc
+@@ -27,4 +27,5 @@
+ #include "api/audio/audio_device.h"
+ #include "api/audio/audio_mixer.h"
++#include "api/audio/track_audio_processing.h"
+ #include "api/audio_codecs/audio_decoder_factory.h"
+ #include "api/audio_codecs/audio_format.h"
+@@ -298,4 +299,5 @@ class ChannelReceive : public ChannelReceiveInterface,
+ 
+   Mutex audio_sink_mutex_;
++  uint64_t audio_sink_generation_ RTC_GUARDED_BY(audio_sink_mutex_) = 0;
+   AudioSinkInterface* audio_sink_ RTC_GUARDED_BY(audio_sink_mutex_) = nullptr;
+ 
+@@ -452,4 +454,16 @@ AudioMixer::Source::AudioFrameInfo ChannelReceive::GetAudioFrameWithInfo(
+   }
+ 
++  std::shared_ptr<TrackAudioProcessor> processor;
++  uint64_t generation = 0;
++  if (!audio_frame->muted() && TrackAudioProcessing::Any()) {
++    MutexLock lock(&audio_sink_mutex_);
++    if (audio_sink_) {
++      processor = audio_sink_->GetTrackAudioProcessor();
++      generation = audio_sink_generation_;
++    }
++  }
++  if (processor)
++    processor->Process(*audio_frame);
++
+   {
+     // Pass the audio buffers to an optional sink callback, before applying
+@@ -458,5 +472,10 @@ AudioMixer::Source::AudioFrameInfo ChannelReceive::GetAudioFrameWithInfo(
+     // own mixing/dynamic processing.
+     MutexLock lock(&audio_sink_mutex_);
+-    if (audio_sink_) {
++    if (processor && (generation != audio_sink_generation_ ||
++                      !audio_sink_ || processor != audio_sink_->GetTrackAudioProcessor())) {
++      // The source changed during its callback. Drop this frame, including
++      // its mix contribution, instead of delivering stale edits to a new sink.
++      audio_frame->Mute();
++    } else if (audio_sink_) {
+       AudioSinkInterface::Data data(
+           audio_frame->data(), audio_frame->samples_per_channel_,
+@@ -643,4 +662,5 @@ void ChannelReceive::SetSink(AudioSinkInterface* sink) {
+   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   MutexLock lock(&audio_sink_mutex_);
++  ++audio_sink_generation_;
+   audio_sink_ = sink;
+ }
+diff --git a/call/BUILD.gn b/call/BUILD.gn
+index 7c65219..c1de400 100644
+--- a/call/BUILD.gn
++++ b/call/BUILD.gn
+@@ -92,5 +92,8 @@ rtc_source_set("audio_sender_interface") {
+   visibility = [ "*" ]
+   sources = [ "audio_sender.h" ]
+-  deps = [ "../api/audio:audio_frame_api" ]
++  deps = [
++    "../api/audio:audio_frame_api",
++    "../api/audio:track_audio_processing",
++  ]
+ }
+ 
+diff --git a/call/audio_sender.h b/call/audio_sender.h
+index daab070..cbf0ee5 100644
+--- a/call/audio_sender.h
++++ b/call/audio_sender.h
+@@ -13,6 +13,9 @@
+ 
+ #include <memory>
++#include <mutex>
++#include <utility>
+ 
+ #include "api/audio/audio_frame.h"
++#include "api/audio/track_audio_processing.h"
+ 
+ namespace webrtc {
+@@ -20,8 +23,33 @@ namespace webrtc {
+ class AudioSender {
+  public:
++  // A new immutable binding identifies every source change (including mute).
++  // The capture thread may retain a binding without retaining the sender.
++  struct TrackBinding {
++    std::shared_ptr<TrackAudioProcessing> slot;
++  };
++  using Binding = std::shared_ptr<const TrackBinding>;
++  Binding track_binding() const {
++    std::lock_guard lock(binding_mutex_);
++    return binding_;
++  }
++  void SetTrackAudioProcessing(std::shared_ptr<TrackAudioProcessing> slot) {
++    std::lock_guard lock(binding_mutex_);
++    if (binding_->slot != slot)
++      binding_ = std::make_shared<TrackBinding>(TrackBinding{std::move(slot)});
++  }
++  void SendIfBound(const Binding& expected, std::unique_ptr<AudioFrame> frame) {
++    std::lock_guard lock(binding_mutex_);
++    if (binding_ == expected)
++      SendAudioData(std::move(frame));
++  }
++
+   // Encode and send audio.
+   virtual void SendAudioData(std::unique_ptr<AudioFrame> audio_frame) = 0;
+ 
+   virtual ~AudioSender() = default;
++
++ private:
++  mutable std::mutex binding_mutex_;
++  Binding binding_{std::make_shared<TrackBinding>()};
+ };
+ 
+diff --git a/call/audio_state.h b/call/audio_state.h
+index bbd9689..8067adf 100644
+--- a/call/audio_state.h
++++ b/call/audio_state.h
+@@ -58,4 +58,5 @@ class AudioState : public RefCountInterface {
+ 
+   virtual void SetStereoChannelSwapping(bool enable) = 0;
++  virtual void SetTrackProcessingConfig(const AudioProcessing::Config&) {}
+ 
+   static scoped_refptr<AudioState> Create(const AudioState::Config& config);
+diff --git a/media/BUILD.gn b/media/BUILD.gn
+index ad30df2..3d50090 100644
+--- a/media/BUILD.gn
++++ b/media/BUILD.gn
+@@ -132,4 +132,5 @@ rtc_library("rtc_media_base") {
+ rtc_source_set("audio_source") {
+   sources = [ "base/audio_source.h" ]
++  deps = [ "../api/audio:track_audio_processing" ]
+ }
+ 
+diff --git a/media/base/audio_source.h b/media/base/audio_source.h
+index 0ff10cf..7a2baf9 100644
+--- a/media/base/audio_source.h
++++ b/media/base/audio_source.h
+@@ -12,4 +12,10 @@
+ #define MEDIA_BASE_AUDIO_SOURCE_H_
+ 
++#include "api/audio/track_audio_processing.h"
++
++#include <atomic>
++#include <memory>
++#include <utility>
++
+ #include <cstddef>
+ #include <cstdint>
+@@ -52,4 +58,12 @@ class AudioSource {
+   };
+ 
++  // The signaling thread binds a source before the worker configures its sender.
++  void SetTrackAudioProcessing(std::shared_ptr<TrackAudioProcessing> slot) {
++    track_processing_.store(std::move(slot));
++  }
++  std::shared_ptr<TrackAudioProcessing> track_audio_processing() const {
++    return track_processing_.load();
++  }
++
+   // Sets a sink to the AudioSource. There can be only one sink connected
+   // to the source at a time.
+@@ -59,4 +73,7 @@ class AudioSource {
+  protected:
+   virtual ~AudioSource() {}
++
++ private:
++  std::atomic<std::shared_ptr<TrackAudioProcessing>> track_processing_;
+ };
+ 
+diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
+index edfc01d..b1366e1 100644
+--- a/media/engine/webrtc_voice_engine.cc
++++ b/media/engine/webrtc_voice_engine.cc
+@@ -152,4 +152,7 @@ class ProxySink : public AudioSinkInterface {
+   }
+ 
++  std::shared_ptr<TrackAudioProcessor> GetTrackAudioProcessor() const override {
++    return sink_->GetTrackAudioProcessor();
++  }
+   void OnData(const Data& audio) override { sink_->OnData(audio); }
+ 
+@@ -762,4 +765,5 @@ void WebRtcVoiceEngine::ApplyOptions(const AudioOptions& options_in) {
+ 
+   ap->ApplyConfig(apm_config);
++  audio_state()->SetTrackProcessingConfig(apm_config);
+ }
+ 
+@@ -928,4 +932,9 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+   }
+ 
++  void BindTrackProcessing(std::shared_ptr<TrackAudioProcessing> slot) {
++    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++    stream_->SetTrackAudioProcessing(std::move(slot));
++  }
++
+   void SetIncludeInCongestionControlAllocation() {
+     RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+@@ -1107,4 +1116,5 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+   void OnClose() override {
+     RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++    stream_->SetTrackAudioProcessing(nullptr);
+     // Set `source_` to nullptr to make sure no more callback will get into
+     // the source.
+@@ -1725,4 +1735,5 @@ bool WebRtcVoiceSendChannel::SetLocalSource(uint32_t ssrc,
+   }
+ 
++  it->second->BindTrackProcessing(source ? source->track_audio_processing() : nullptr);
+   if (source) {
+     it->second->SetSource(source);
+diff --git a/pc/remote_audio_source.cc b/pc/remote_audio_source.cc
+index 82eb9ae..143aab2 100644
+--- a/pc/remote_audio_source.cc
++++ b/pc/remote_audio_source.cc
+@@ -48,4 +48,7 @@ class RemoteAudioSource::AudioDataProxy : public AudioSinkInterface {
+ 
+   // AudioSinkInterface implementation.
++  std::shared_ptr<TrackAudioProcessor> GetTrackAudioProcessor() const override {
++    return source_->track_audio_processing()->Get();
++  }
+   void OnData(const AudioSinkInterface::Data& audio) override {
+     source_->OnData(audio);
+diff --git a/pc/rtp_sender.cc b/pc/rtp_sender.cc
+index ce57617..e3748eb 100644
+--- a/pc/rtp_sender.cc
++++ b/pc/rtp_sender.cc
+@@ -1272,4 +1272,9 @@ void AudioRtpSender::SetSend() {
+     return;
+   }
++  auto* pcm_source = audio_track()->GetSource();
++  sink_adapter_->SetTrackAudioProcessing(
++      track_->enabled() && pcm_source && !pcm_source->ProvidesEncodedAudio()
++          ? pcm_source->track_audio_processing()
++          : nullptr);
+   // `track_->enabled()` hops to the signaling thread, so call it before we hop
+   // to the worker thread or else it will deadlock.

@@ -12,6 +12,7 @@
 #include "system_wrappers/include/metrics.h"
 #include "talk/owt/sdk/base/mediautils.h"
 #include "talk/owt/sdk/base/nativehandlebuffer.h"
+#include "talk/owt/sdk/base/win/ffmpegframebuffer.h"
 #include "webrtc/api/video/color_space.h"
 #include "webrtc/api/video/i420_buffer.h"
 #include "webrtc/common_video/include/video_frame_buffer.h"
@@ -49,21 +50,9 @@ static const uint8_t cursor_data_sei_guid[16] = {
     0x2f, 0x69, 0xe7, 0xb0, 0x16, 0x56, 0x87, 0xfd,
     0x2d, 0x14, 0x26, 0x37, 0x14, 0x22, 0x23, 0x38};
 
-static enum AVPixelFormat hw_pix_fmt;
-static enum AVPixelFormat get_hw_format(AVCodecContext* ctx,
-                                        const enum AVPixelFormat* pix_fmts) {
-  const enum AVPixelFormat* p;
-
-  for (p = pix_fmts; *p != -1; p++) {
-    if (*p == hw_pix_fmt)
-      return *p;
-  }
-
-  return AV_PIX_FMT_NONE;
-}
-
 D3D11VideoDecoder::D3D11VideoDecoder(ID3D11Device* external_device)
     : decoded_image_callback_(nullptr),
+      external_device_(external_device),
       has_reported_init_(false),
       has_reported_error_(false),
       clock_(webrtc::Clock::GetRealTimeClock()) {
@@ -76,80 +65,52 @@ D3D11VideoDecoder::~D3D11VideoDecoder() {
 
 int D3D11VideoDecoder::InitHwContext(AVCodecContext* ctx,
                                        const enum AVHWDeviceType type) {
-  int err = 0;
-  AVBufferRef* device_ref = NULL;
-  AVHWDeviceContext* device_ctx;
-  AVD3D11VADeviceContext* device_hwctx;
-
-  HRESULT hr;
-  UINT creation_flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-  m_padapter_ = nullptr;
-  static D3D_FEATURE_LEVEL feature_levels[] = {
-      D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
-      D3D_FEATURE_LEVEL_10_1 };
-
-  D3D_FEATURE_LEVEL feature_levels_out;
-
-  device_ref = av_hwdevice_ctx_alloc(type);
-  if (!device_ref) {
-    RTC_LOG(LS_ERROR) << "Failed to allocate d3d11va hw context.";
-    err = -1;
-    goto fail;
-  }
-
-  device_ctx = (AVHWDeviceContext*)device_ref->data;
-  device_hwctx = (AVD3D11VADeviceContext*)device_ctx->hwctx;
-
-  hr = D3D11CreateDevice(
-      nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, creation_flags, feature_levels,
-      sizeof(feature_levels) / sizeof(feature_levels[0]), D3D11_SDK_VERSION,
-      &device_hwctx->device, &feature_levels_out, &d3d11_device_context_);
-  if (FAILED(hr)) {
-    RTC_LOG(LS_ERROR) << "Failed to create D3d11 DEVICE for dxva decoding.";
-    err = -1;
-    goto fail;
-  }
-
-  d3d11_device_ = device_hwctx->device;
-
-  if (d3d11_device_) {
-    hr = d3d11_device_->QueryInterface(__uuidof(ID3D11VideoDevice),
-        (void**)&d3d11_video_device_);
-    if (FAILED(hr)) {
-      err = -1;
-      goto fail;
+  AVBufferRef* device = nullptr;
+  int result;
+  if (external_device_) {
+    device = av_hwdevice_ctx_alloc(type);
+    if (!device)
+      return AVERROR(ENOMEM);
+    auto* hw =
+        static_cast<AVHWDeviceContext*>(static_cast<void*>(device->data));
+    auto* d3d = static_cast<AVD3D11VADeviceContext*>(hw->hwctx);
+    d3d->device = external_device_;
+    d3d->device->AddRef();
+    result = av_hwdevice_ctx_init(device);
+  } else {
+    result = av_hwdevice_ctx_create(&device, type, nullptr, nullptr, 0);
+    if (result < 0) {
+      // On hybrid systems the default rendering device can lack a video engine.
+      // Ask FFmpeg to open a hardware adapter explicitly.
+      CComPtr<IDXGIFactory1> factory;
+      if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        for (UINT index = 0; result < 0; ++index) {
+          CComPtr<IDXGIAdapter1> adapter;
+          if (FAILED(factory->EnumAdapters1(index, &adapter)))
+            break;
+          DXGI_ADAPTER_DESC1 desc{};
+          if (FAILED(adapter->GetDesc1(&desc)) ||
+              (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            continue;
+          const auto id = std::to_string(index);
+          result =
+              av_hwdevice_ctx_create(&device, type, id.c_str(), nullptr, 0);
+        }
+      }
     }
   }
-  if (d3d11_device_context_) {
-    hr = d3d11_device_context_->QueryInterface(__uuidof(ID3D11VideoContext),
-        (void**)&d3d11_video_context_);
-    if (FAILED(hr)) {
-      err = -1;
-      goto fail;
-    }
+  if (result < 0) {
+    av_buffer_unref(&device);
+    return result;
   }
-  // Turn on multi-threading for the context
-  {
-    CComQIPtr<ID3D10Multithread> p_mt(device_hwctx->device);
-    if (p_mt) {
-      p_mt->SetMultithreadProtected(true);
-    }
-  }
-
-  err = av_hwdevice_ctx_init(device_ref);
-  if (err < 0) {
-    RTC_LOG(LS_ERROR) << "Failed hwdevice_ctx_init.";
-    goto fail;
-  }
-
-  hw_device_ctx = device_ref;
-  ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
-  return 0;
-
-fail:
-  av_buffer_unref(&device_ref);
-  hw_device_ctx = nullptr;
-  return err;
+  auto* hw = static_cast<AVHWDeviceContext*>(static_cast<void*>(device->data));
+  auto* d3d = static_cast<AVD3D11VADeviceContext*>(hw->hwctx);
+  d3d11_device_ = d3d->device;
+  d3d11_video_device_ = d3d->video_device;
+  d3d11_video_context_ = d3d->video_context;
+  ctx->hw_device_ctx = av_buffer_ref(device);
+  hw_device_ctx = device;
+  return ctx->hw_device_ctx ? 0 : AVERROR(ENOMEM);
 }
 
 int D3D11VideoDecoder::PrepareHwDecoder(webrtc::VideoCodecType codec_type) {
@@ -187,7 +148,7 @@ int D3D11VideoDecoder::PrepareHwDecoder(webrtc::VideoCodecType codec_type) {
     }
     if (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX &&
       config->device_type == type) {
-      hw_pix_fmt = config->pix_fmt;
+      hw_pix_fmt_ = config->pix_fmt;
       break;
     }
   }
@@ -197,7 +158,21 @@ int D3D11VideoDecoder::PrepareHwDecoder(webrtc::VideoCodecType codec_type) {
     return -1;
   }
 
-  decoder_ctx->get_format = get_hw_format;
+  hw_format_rejected_ = false;
+  decoder_ctx->opaque = this;
+  decoder_ctx->get_format = [](AVCodecContext* ctx,
+                               const AVPixelFormat* formats) {
+    auto* decoder = static_cast<D3D11VideoDecoder*>(ctx->opaque);
+    auto format = decoder->hw_pix_fmt_;
+    for (; *formats != AV_PIX_FMT_NONE; ++formats) {
+      if (*formats == format)
+        return format;
+    }
+    // FFmpeg retries get_format without D3D11 after driver/configuration
+    // rejection. Only this explicit signal requests immediate SW fallback.
+    decoder->hw_format_rejected_ = true;
+    return AV_PIX_FMT_NONE;
+  };
 
   if (InitHwContext(decoder_ctx, type) < 0) {
     RTC_LOG(LS_ERROR) << "Failed InitHwContext.";
@@ -236,6 +211,9 @@ int32_t D3D11VideoDecoder::Release() {
     avcodec_free_context(&decoder_ctx);
     decoder_ctx = nullptr;
   }
+  d3d11_device_.Release();
+  d3d11_video_device_.Release();
+  d3d11_video_context_.Release();
   if (hw_device_ctx != nullptr) {
     av_buffer_unref(&hw_device_ctx);
     hw_device_ctx = nullptr;
@@ -295,7 +273,8 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
   int result = avcodec_send_packet(decoder_ctx, &packet);
   if (result < 0) {
     RTC_LOG(LS_ERROR) << "Send packet returned error: " << result;
-    return WEBRTC_VIDEO_CODEC_ERROR;
+    return hw_format_rejected_ ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE
+                               : WEBRTC_VIDEO_CODEC_ERROR;
   }
 
   // Consume buffer until we have a frame.
@@ -317,7 +296,7 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
     }
 
     // We get one frame from the decoder.
-    if (frame != nullptr && frame->format == hw_pix_fmt) {
+    if (frame != nullptr && frame->format == hw_pix_fmt_) {
       ID3D11Texture2D* texture = (ID3D11Texture2D*)frame->data[0];
       int width = frame->width;
       int height = frame->height;
@@ -341,7 +320,8 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
         RtlZeroMemory(&surface_handle_->side_data[0],
                       OWT_ENCODED_IMAGE_SIDE_DATA_SIZE_MAX);
         if (side_data_list_.find(pts) != side_data_list_.end()) {
-          side_data_size = side_data_list_[pts].size();
+          side_data_size = std::min(side_data_list_[pts].size(),
+                                    sizeof(surface_handle_->side_data));
           for (int i = 0; i < side_data_size; i++) {
             surface_handle_->side_data[i] = side_data_list_[pts][i];
           }
@@ -351,12 +331,13 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
             side_data_list_.clear();
           }
         }
-        size_t cursor_data_size = current_cursor_data_.size();
+        size_t cursor_data_size = std::min(
+            current_cursor_data_.size(), sizeof(surface_handle_->cursor_data));
         if (cursor_data_size > 0) {
           RtlZeroMemory(&surface_handle_->cursor_data[0],
                         OWT_CURSOR_DATA_SIZE_MAX);
-          std::copy(current_cursor_data_.begin(), current_cursor_data_.end(),
-                    &surface_handle_->side_data[0]);
+          std::copy_n(current_cursor_data_.begin(), cursor_data_size,
+                      surface_handle_->cursor_data);
           current_cursor_data_.clear();
         }
         // Should we only send the d3d11device, and let renderer derive video
@@ -379,9 +360,17 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
         surface_handle_->last_duration = 0;
         surface_handle_->packet_loss = 0;
         surface_handle_->frame_size = input_image.size();
-        webrtc::scoped_refptr<owt::base::NativeHandleBuffer> buffer =
-            webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
-                (void*)surface_handle_.get(), width, height);
+        auto retained = RetainDecodedFrame(frame);
+        if (!retained)
+          goto fail;
+        std::shared_ptr<D3D11VAHandle> handle(std::move(surface_handle_));
+        surface_handle_.reset(new D3D11VAHandle());
+        auto buffer = webrtc::make_ref_counted<owt::base::NativeHandleBuffer>(
+            std::move(handle), width, height,
+            [retained, device = d3d11_device_, video = d3d11_video_device_,
+             context = d3d11_video_context_] {
+              return MapDecodedFrame(retained);
+            });
         webrtc::VideoFrame decoded_frame(buffer, input_image.RtpTimestamp(), 0,
           webrtc::kVideoRotation_0);
         decoded_frame.set_ntp_time_ms(input_image.ntp_time_ms_);
@@ -397,7 +386,8 @@ int32_t D3D11VideoDecoder::Decode(const webrtc::EncodedImage& input_image,
 
 fail:
   av_frame_free(&frame);
-  return WEBRTC_VIDEO_CODEC_ERROR;
+  return hw_format_rejected_ ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE
+                             : WEBRTC_VIDEO_CODEC_ERROR;
 }
 
 // Helper function to extract the prefix-SEI.

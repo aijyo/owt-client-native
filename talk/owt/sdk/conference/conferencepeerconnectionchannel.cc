@@ -185,6 +185,8 @@ void ConferencePeerConnectionChannel::OnAddStream(
   if (subscribed_stream_ != nullptr) {
     subscribed_stream_->MediaStream(stream.get());
     encoded_audio_receivers_.AddStream(stream->id(), subscribed_stream_->encoded_audio_observation_);
+    encoded_video_routes_.AddReceiverStream(
+        stream->id(), subscribed_stream_->encoded_video_processing_);
   }
   std::weak_ptr<ConferencePeerConnectionChannel> weak_this = shared_from_this();
   if (subscribe_success_callback_) {
@@ -211,6 +213,7 @@ void ConferencePeerConnectionChannel::OnAddStream(
 void ConferencePeerConnectionChannel::OnRemoveStream(
     webrtc::scoped_refptr<MediaStreamInterface> stream) {
   encoded_audio_receivers_.RemoveStream(stream->id());
+  encoded_video_routes_.RemoveReceiverStream(stream->id());
 }
 void ConferencePeerConnectionChannel::OnDataChannel(
     webrtc::scoped_refptr<webrtc::DataChannelInterface> data_channel) {}
@@ -1070,7 +1073,11 @@ void ConferencePeerConnectionChannel::SendPublishMessage(
               transceiver_init.send_encodings.push_back(param);
             }
           }
-          AddTransceiver(track, transceiver_init);
+          auto added = peer_connection_->AddTransceiver(track, transceiver_init);
+          if (added.ok())
+            BindVideoSender(added.value()->sender(),
+                            stream->MediaStream()->id(),
+                            stream->encoded_video_processing_);
         }
         CreateOffer();
       },

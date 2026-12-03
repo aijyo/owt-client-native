@@ -43,7 +43,8 @@ def apply_patches(check_only, before_sync):
     git_apply = git + ["apply", "--whitespace=nowarn"]
     pending = []
     for name in ("webrtc-gn.patch", "webrtc-landmines.patch", "webrtc-gn-logs.patch",
-                 "webrtc-encoded-audio-input.patch", "webrtc-custom-audio-fmtp.patch"):
+                 "webrtc-encoded-audio-input.patch", "webrtc-custom-audio-fmtp.patch",
+                 "webrtc-audio-processing-hooks.patch", "webrtc-track-pcm.patch"):
         patch = str(PATCH_DIR / name)
         reverse = subprocess.run(git_apply + ["--reverse", "--check", patch],
                                  capture_output=True)

@@ -122,7 +122,10 @@ def ffmpeg_sdk(prefix, out, config):
     if config == "debug" and (prefix / "debug/lib").is_dir():
         lib_dir = prefix / "debug/lib"
     inputs = [(path, path.relative_to(prefix)) for path in headers]
-    inputs.extend((lib_dir / name, Path("lib") / name) for name in ("avcodec.lib", "avutil.lib"))
+    libraries = ["avcodec.lib", "avutil.lib"]
+    # A static FFmpeg with libvpx enabled also references these archives.
+    libraries.extend(name for name in ("swresample.lib", "vpx.lib") if (lib_dir / name).is_file())
+    inputs.extend((lib_dir / name, Path("lib") / name) for name in libraries)
     for name in ("libavcodec/avcodec.h", "libavutil/avutil.h"):
         if not (prefix / "include" / name).is_file():
             raise ValueError(f"Missing FFmpeg header: {name}")

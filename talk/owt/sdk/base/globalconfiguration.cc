@@ -3,8 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "owt/base/globalconfiguration.h"
 #include "talk/owt/sdk/base/customizedaudiocodecfactory.h"
+#include "talk/owt/sdk/base/audioprocessinghooks.h"
 namespace owt {
 namespace base {
+bool GlobalConfiguration::SetAudioProcessingHooks(const AudioProcessingHooks& hooks) {
+  return GetAudioProcessingHookRegistry().Set(hooks);
+}
 bool GlobalConfiguration::SetCustomizedAudioEncoderEnabled(
     const AudioCodecSettings& settings,
     std::unique_ptr<AudioEncoderInterface> encoder) {

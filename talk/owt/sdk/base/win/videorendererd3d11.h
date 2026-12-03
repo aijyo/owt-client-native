@@ -45,7 +45,10 @@ class WebrtcVideoRendererD3D11Impl
 
  private:
   bool InitMPO(int width, int height);
-  void RenderNativeHandleFrame(const webrtc::VideoFrame& video_frame);
+  void RenderNativeHandleFrame(ID3D11Device* device,
+                               ID3D11Texture2D* texture,
+                               int width,
+                               int height);
   void RenderNV12DXGIMPO(int width, int height);
   bool CreateVideoProcessor(int width, int height, bool reset);
   void RenderD3D11Texture(int width, int height);

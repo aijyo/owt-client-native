@@ -28,6 +28,7 @@ py -3 scripts/build_windows.py --tests
 ## 常用命令
 
 音频插件注册、编码帧发布和订阅回调见[自定义音频编解码与编码帧收发](CUSTOM-AUDIO.zh-CN.md)。
+采集、混音、编码前后和渲染的处理接口见[C++ 音视频帧处理](MEDIA-PROCESSING.zh-CN.md)。
 
 ```powershell
 # 已同步相同版本的依赖，只编译变更并运行测试
@@ -92,12 +93,12 @@ echo %ERRORLEVEL%
 
 ```powershell
 & "$env:VCPKG_ROOT/vcpkg.exe" install ffmpeg:x64-windows-static
-py -3 scripts/build_windows.py --skip-sync --ffmpeg-root "$env:VCPKG_ROOT/installed/x64-windows-static"
+py -3 scripts/build_windows.py --skip-sync --ffmpeg-root "$env:VCPKG_ROOT/installed/x64-windows-static" --tests
 ```
 
 Release 的 FFmpeg 构建使用单独的 `out/owt-release-x64-ffmpeg`。脚本会将 FFmpeg 的头文件和导入或静态库放入其中的隔离前缀，并启用 `rtc_use_h265`。这样 WebRTC 仍使用自己固定的 Abseil 等头文件。最终应用需链接相应的 FFmpeg 库，以及该 FFmpeg 包启用的传递依赖；使用 DLL 版本时一并部署 DLL。
 
-本次在开启 FFmpeg 的配置下生成了 GN 工程，并编译了 FFmpeg 解码器及外部编码器、解码器工厂三个目标文件。实际 H.265 播放需要在使用该 SDK 的应用中验证。
+使用 vcpkg 的静态包时，脚本也会从同一安装前缀提取可用的 `swresample.lib` 和 `vpx.lib`，供测试程序解析该版本 `avcodec.lib` 的依赖。Windows x64 的 FFmpeg Release 配置已验证可以生成完整的 `owt.lib`、链接并运行 SDK 测试。
 
 ## M108 → M151 的改动与维护
 

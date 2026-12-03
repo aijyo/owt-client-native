@@ -70,7 +70,7 @@ class EncodedFrameBuffer : public VideoFrameBuffer {
   int width() const override { return width_; }
   int height() const override { return height_; }
   webrtc::scoped_refptr<I420BufferInterface> ToI420() override {
-    RTC_DCHECK_NOTREACHED();
+    // Pre-encoded payloads have no CPU pixel representation.
     return nullptr;
   }
   void* native_handle() { return native_handle_; }
@@ -99,7 +99,7 @@ class EncodedFrameBuffer2 : public VideoFrameBuffer {
   int width() const override { return width_; }
   int height() const override { return height_; }
   webrtc::scoped_refptr<I420BufferInterface> ToI420() override {
-    RTC_DCHECK_NOTREACHED();
+    // Pre-encoded payloads have no CPU pixel representation.
     return nullptr;
   }
   void* native_handle() { return native_handle_; }

@@ -12,16 +12,20 @@
 #include "owt/base/exception.h"
 #include "owt/base/localcamerastreamparameters.h"
 #include "owt/base/macros.h"
+#include "owt/base/videoframeprocessorinterface.h"
 #include "owt/base/options.h"
 #include "owt/base/videoencoderinterface.h"
 #include "owt/base/encodedaudiostreamprovider.h"
 #include "owt/base/audioplayerinterface.h"
 #include "owt/base/encodedaudioframeobserver.h"
+#include "owt/base/encodedvideoframeprocessor.h"
 #ifdef OWT_ENABLE_QUIC
 #include "owt/quic/web_transport_stream_interface.h"
 #endif
 
 namespace webrtc {
+template <typename T>
+class scoped_refptr;
 class MediaStreamInterface;
 class VideoTrackSourceInterface;
 class MediaConstraints;
@@ -39,7 +43,12 @@ class P2PPeerConnectionChannel;
 }
 namespace base {
 class MediaConstraintsImpl;
+class AudioFrameProcessorInterface;
+class AudioTrackProcessing;
 class EncodedAudioObservation;
+class EncodedVideoProcessing;
+class VideoRenderBindings;
+class VideoProcessorSlot;
 class CustomizedFramesCapturer;
 class BasicDesktopCapturer;
 class VideoFrameGeneratorInterface;
@@ -70,7 +79,7 @@ class OWT_EXPORT StreamObserver {
 #endif
 };
 class WebrtcVideoRendererImpl;
-class WebrtcAudioRendererImpl;
+class AttachedAudioPlayer;
 #if defined(WEBRTC_WIN)
 class WebrtcVideoRendererD3D11Impl;
 #endif
@@ -81,6 +90,8 @@ class WebrtcVideoRendererVaImpl;
 /// Base class of all streams with media stream
 class OWT_EXPORT Stream {
   friend class owt::conference::ConferenceClient;
+  friend class owt::conference::ConferencePeerConnectionChannel;
+  friend class owt::p2p::P2PPeerConnectionChannel;
 
  public:
   Stream(MediaStreamInterface* media_stream, StreamSourceInfo source);
@@ -96,6 +107,8 @@ class OWT_EXPORT Stream {
   virtual void DisableAudio();
   /// Disable all video tracks of the stream.
   virtual void DisableVideo();
+  /// Native video track IDs available on this stream.
+  std::vector<std::string> VideoTrackIds() const;
   /// Enable all audio tracks of the stream.
   virtual void EnableAudio();
   /// Enable all video tracks of the stream.
@@ -121,15 +134,26 @@ class OWT_EXPORT Stream {
   /// audio output device.
   virtual void AttachAudioPlayer(AudioPlayerInterface& player);
 
+  /// IDs of the audio tracks currently present in this stream.
+  std::vector<std::string> AudioTrackIds() const;
+  /// Edit local PCM after capture processing and before encoding, or remote PCM
+  /// after decoding and before track sinks, volume adjustment and mixing.
+  /// An empty ID selects the only audio track. Pass nullptr to detach.
+  /// Returns false for a missing/ambiguous track or a compressed audio source.
+  /// Call from the application thread. An in-flight callback may finish.
+  bool SetAudioFrameProcessor(
+      const std::string& track_id,
+      std::shared_ptr<AudioFrameProcessorInterface> processor);
+
 #if defined(WEBRTC_LINUX)
-  /// Attach the stream to a Linux VA renderer.
+  /// Attach a native Linux VA renderer. For processed I420 frames select the
+  /// VideoRendererInterface overload with I420 or ARGB.
   virtual void AttachVideoRenderer(VideoRendererVaInterface& renderer);
 
 #endif
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   /// Attach the stream to a renderer to receive ARGB/I420 frames for local or
-  /// remote stream. Be noted if you turned hardware acceleration on, calling
-  /// this API on remote stream will have no effect.
+  /// remote streams. Mappable native frames can be rendered as I420 or ARGB.
   virtual void AttachVideoRenderer(VideoRendererInterface& renderer);
 #endif
 
@@ -140,6 +164,13 @@ class OWT_EXPORT Stream {
 #endif
   /// Detach the stream from its renderer.
   virtual void DetachVideoRenderer();
+  /// LocalStream processes each publication after encoding. RemoteStream
+  /// processes each subscription before decoding. Can be called before or
+  /// during a session. Attaching again replaces the current processor.
+  void AttachEncodedVideoFrameProcessor(
+      std::shared_ptr<EncodedVideoFrameProcessor> processor);
+  /// Subsequent frames pass through. A callback already in progress can finish.
+  void DetachEncodedVideoFrameProcessor();
   /// Detach the stream from the audio player.
   virtual void DetachAudioPlayer();
   /// Register an observer on the stream.
@@ -153,28 +184,33 @@ class OWT_EXPORT Stream {
   virtual ~Stream();
   void Id(const std::string& id);
   void MediaStream(MediaStreamInterface* media_stream);
+  enum class AudioProcessorStage { kTrack, kBeforeCaptureProcessing };
+  bool SetAudioProcessor(
+      const std::string& track_id,
+      std::shared_ptr<AudioFrameProcessorInterface> processor,
+      AudioProcessorStage stage);
+  void ClearAudioTrackProcessing();
   void TriggerOnStreamEnded();
   void TriggerOnStreamUpdated();
   void TriggerOnStreamMute(owt::base::TrackKind track_kind);
   void TriggerOnStreamUnmute(owt::base::TrackKind track_kind);
   MediaStreamInterface* media_stream_;
   std::unordered_map<std::string, std::string> attributes_;
-  WebrtcVideoRendererImpl* renderer_impl_;
-  WebrtcAudioRendererImpl* audio_renderer_impl_;
-#if defined(WEBRTC_WIN)
-#if defined(OWT_USE_MSDK)
-  WebrtcVideoRendererD3D11Impl* d3d11_renderer_impl_;
-#endif
-#endif
-#if defined(WEBRTC_LINUX)
-  WebrtcVideoRendererVaImpl* va_renderer_impl_;
-#endif
   StreamSourceInfo source_;
+  webrtc::scoped_refptr<MediaStreamInterface> MediaStreamSnapshot() const;
+  std::shared_ptr<VideoRenderBindings> VideoBindingsFor(
+      MediaStreamInterface* media);
+  std::shared_ptr<VideoRenderBindings> video_render_bindings_;
+
  private:
   void SetAudioTracksEnabled(bool enabled);
+  mutable std::mutex media_stream_mutex_;
+  std::unique_ptr<AudioTrackProcessing> audio_track_processing_;
+  std::unique_ptr<AttachedAudioPlayer> audio_player_;
   void SetVideoTracksEnabled(bool enabled);
   bool ended_;
   std::string id_;
+  const std::shared_ptr<EncodedVideoProcessing> encoded_video_processing_;
   mutable std::mutex observer_mutex_;
   std::vector<std::reference_wrapper<StreamObserver>> observers_;
 };
@@ -272,6 +308,20 @@ class OWT_EXPORT LocalStream : public Stream {
 #endif
   LocalStream(MediaStreamInterface* media_stream, StreamSourceInfo source);
   virtual ~LocalStream();
+  /// Process only this source before WebRTC software AEC/NS/AGC. The SDK
+  /// gives it an independent APM and the device's actual render reference.
+  /// Pass nullptr to restore the shared device path. Returns false if a
+  /// factory-wide custom echo canceller already owns the capture pipeline.
+  bool SetAudioCaptureFrameProcessor(
+      const std::string& track_id,
+      std::shared_ptr<AudioFrameProcessorInterface> processor);
+  /// Process raw capture before preview and all publications. Pass nullptr to
+  /// detach. Empty track_id selects the only track. Returns false for unknown,
+  /// ambiguous, externally pre-encoded, or preconstructed native tracks.
+  /// A callback already running at replacement or detach can finish.
+  bool SetVideoFrameProcessor(
+      const std::string& track_id,
+      std::shared_ptr<VideoFrameProcessorInterface> processor);
   using Stream::Attributes;
   /**
     @brief Set a user-defined attribute map.
@@ -411,6 +461,13 @@ class OWT_EXPORT LocalStream : public Stream {
   explicit LocalStream(std::shared_ptr<owt::base::QuicStream> stream);
 #endif
  private:
+  bool AddProcessedVideoTrack(MediaStreamInterface* stream,
+                              const std::string& id,
+                              webrtc::VideoTrackSourceInterface* source);
+  void ClearVideoProcessors();
+  std::mutex video_processor_mutex_;
+  std::unordered_map<std::string, std::shared_ptr<VideoProcessorSlot>>
+      video_processors_;
   std::shared_ptr<EncodedAudioStreamProvider> encoded_audio_provider_;
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   bool encoded_ = false;
@@ -466,6 +523,16 @@ class OWT_EXPORT RemoteStream : public Stream {
   /// Return the remote user ID, indicates who published this stream.
   /// If it's mixed stream, origin will be "mcu".
   std::string Origin();
+  /// Process decoded frames on a subscribed track before SDK rendering. The
+  /// processor also receives frames without an attached renderer. Pass nullptr
+  /// to detach. Empty track_id selects the only track. Unsupported native
+  /// frames that cannot be mapped to I420 are dropped while processing.
+  /// FFmpeg D3D11VA supports CPU mapping. Legacy Media SDK VA/D3D11 surfaces
+  /// provide native-only rendering. Reattach after a new subscription replaces
+  /// the underlying media stream.
+  bool SetVideoFrameProcessor(
+      const std::string& track_id,
+      std::shared_ptr<VideoFrameProcessorInterface> processor);
   /// Observe incoming audio RTP payloads in addition to ordinary playback.
   /// May be attached before subscription. Replaces any previous observer.
   void AttachEncodedAudioFrameObserver(std::shared_ptr<EncodedAudioFrameObserver> observer);

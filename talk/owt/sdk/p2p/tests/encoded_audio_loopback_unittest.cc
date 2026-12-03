@@ -9,6 +9,7 @@
 #include "talk/owt/sdk/p2p/tests/fake_signaling_channel.h"
 
 #include "owt/base/encodedaudiostreamprovider.h"
+#include "owt/base/audioframeprocessorinterface.h"
 #include "owt/base/globalconfiguration.h"
 #include "owt/p2p/p2pclient.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -110,27 +111,55 @@ class PayloadObserver final : public EncodedAudioFrameObserver {
   explicit PayloadObserver(const std::vector<uint8_t>& expected)
       : expected_(expected) {}
   void OnEncodedFrame(const ReceivedEncodedAudioFrame& frame) override {
+    if (frame.size == 2 && frame.data[0] == 0 && frame.data[1] == 0)
+      ++silent_packets;
     if (frame.size == expected_.size() &&
         std::equal(frame.data, frame.data + frame.size, expected_.begin())) {
       ++received;
     }
   }
   std::atomic<int> received{0};
+  std::atomic<int> silent_packets{0};
 
  private:
   const std::vector<uint8_t> expected_;
 };
 
-class StreamObserver final : public P2PClientObserver {
+class FillPcm final : public AudioFrameProcessorInterface {
+ public:
+  explicit FillPcm(int16_t value) : value_(value) {}
+  void Process(int16_t* data, int, size_t channels, size_t frames) override {
+    std::fill_n(data, channels * frames, value_);
+  }
+
+ private:
+  const int16_t value_;
+};
+
+class StreamObserver final : public P2PClientObserver,
+                             public AudioPlayerInterface {
  public:
   explicit StreamObserver(const std::vector<uint8_t>& expected)
       : payload(std::make_shared<PayloadObserver>(expected)) {}
   void OnStreamAdded(std::shared_ptr<RemoteStream> stream) override {
     stream->AttachEncodedAudioFrameObserver(payload);
+    stream->AttachAudioPlayer(*this);
     std::lock_guard lock(mutex);
     remote = std::move(stream);
   }
   std::mutex mutex;
+  std::atomic<int> edited_frames{0};
+  void OnData(const void* data,
+              int bits,
+              int,
+              size_t channels,
+              size_t frames) override {
+    auto* samples = static_cast<const int16_t*>(data);
+    if (bits == 16 && frames && channels &&
+        std::all_of(samples, samples + frames * channels,
+                    [](int16_t sample) { return sample == 432; }))
+      ++edited_frames;
+  }
   std::shared_ptr<RemoteStream> remote;
   std::shared_ptr<PayloadObserver> payload;
 };
@@ -184,6 +213,51 @@ void ExerciseLoopback(
       12s);
   EXPECT_TRUE(received) << "observed=" << observer.payload->received
                         << " decoded=" << *decoded;
+  if (received) {
+    std::shared_ptr<RemoteStream> remote;
+    {
+      std::lock_guard lock(observer.mutex);
+      remote = observer.remote;
+    }
+    if (remote) {
+      EXPECT_EQ(1u, remote->AudioTrackIds().size());
+      EXPECT_TRUE(
+          remote->SetAudioFrameProcessor("", std::make_shared<FillPcm>(432)));
+      EXPECT_TRUE(send_until([&] { return observer.edited_frames >= 3; }, 3s));
+      EXPECT_TRUE(remote->SetAudioFrameProcessor("", nullptr));
+    }
+    EXPECT_FALSE(
+        local->SetAudioFrameProcessor("unknown", std::make_shared<FillPcm>(0)));
+    if (provider) {
+      EXPECT_FALSE(
+          local->SetAudioFrameProcessor("", std::make_shared<FillPcm>(0)));
+      EXPECT_FALSE(local->SetAudioCaptureFrameProcessor(
+          "", std::make_shared<FillPcm>(0)));
+    } else {
+      EXPECT_TRUE(
+          local->SetAudioFrameProcessor("", std::make_shared<FillPcm>(0)));
+      const int silent = observer.payload->silent_packets;
+      EXPECT_TRUE(send_until(
+          [&] { return observer.payload->silent_packets >= silent + 3; }, 3s));
+      EXPECT_TRUE(local->SetAudioFrameProcessor("", nullptr));
+      const int tones = observer.payload->received;
+      EXPECT_TRUE(send_until(
+          [&] { return observer.payload->received >= tones + 3; }, 3s));
+      EXPECT_TRUE(local->SetAudioCaptureFrameProcessor(
+          "", std::make_shared<FillPcm>(0)));
+      const int before_capture_edit = observer.payload->silent_packets;
+      EXPECT_TRUE(send_until(
+          [&] {
+            return observer.payload->silent_packets >= before_capture_edit + 3;
+          },
+          3s));
+      EXPECT_TRUE(local->SetAudioCaptureFrameProcessor("", nullptr));
+      const int before_restore = observer.payload->received;
+      EXPECT_TRUE(send_until(
+          [&] { return observer.payload->received >= before_restore + 3; },
+          3s));
+    }
+  }
   if (received && provider) {
     std::shared_ptr<RemoteStream> remote;
     {
@@ -203,6 +277,13 @@ void ExerciseLoopback(
     EXPECT_TRUE(send_until(
         [&] { return observer.payload->received.load() >= observed + 5; }, 2s));
   }
+  std::shared_ptr<RemoteStream> observed_stream;
+  {
+    std::lock_guard lock(observer.mutex);
+    observed_stream = observer.remote;
+  }
+  if (observed_stream)
+    observed_stream->DetachAudioPlayer();
   signaling->RemoveObserver(*sender);
   signaling->RemoveObserver(*receiver);
   receiver->RemoveObserver(observer);

@@ -59,7 +59,10 @@ class PeerConnectionDependencyFactory : public webrtc::RefCountInterface {
   // Returns current |pc_factory_|.
   webrtc::scoped_refptr<PeerConnectionFactoryInterface> PeerConnectionFactory()
       const;
-  // Returns |signaling_thread_| for testing.
+  webrtc::Thread* WorkerThread() const { return worker_thread.get(); }
+  webrtc::Thread* SignalingThread() const { return signaling_thread.get(); }
+  const webrtc::Environment& GetEnvironment() const { return *env_; }
+  // Kept for existing test code.
   webrtc::Thread* SignalingThreadForTesting();
   ~PeerConnectionDependencyFactory() override;
   webrtc::RtpCapabilities GetAudioSenderCapabilities() {

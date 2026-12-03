@@ -1,100 +1,114 @@
 // Copyright (C) <2018> Intel Corporation
 //
 // SPDX-License-Identifier: Apache-2.0
-#if defined(WEBRTC_WIN)
-#include <Windows.h>
-#include <atlbase.h>
-#include <codecapi.h>
-#include <combaseapi.h>
-#include <d3d9.h>
-#include <dxva2api.h>
-#endif
-#include "talk/owt/sdk/base/nativehandlebuffer.h"
 #include "talk/owt/sdk/base/webrtcvideorendererimpl.h"
-#if defined(WEBRTC_WIN)
-#include "talk/owt/sdk/base/win/d3dnativeframe.h"
-#include "talk/owt/sdk/include/cpp/owt/base/videorendererinterface.h"
-#endif
+
+#include <vector>
+#include "talk/owt/sdk/base/nativehandlebuffer.h"
 #include "webrtc/common_video/libyuv/include/webrtc_libyuv.h"
 
 namespace owt {
 namespace base {
-void WebrtcVideoRendererImpl::OnFrame(const webrtc::VideoFrame& frame) {
-  if (frame.video_frame_buffer()->type() ==
-          webrtc::VideoFrameBuffer::Type::kNative) {
 #if defined(WEBRTC_WIN)
-    // This is D3D11Handle passed. Pass that directly to the attached renderer.
-    D3D11VAHandle* native_handle = reinterpret_cast<D3D11VAHandle*>(
-        reinterpret_cast<owt::base::NativeHandleBuffer*>(
-            frame.video_frame_buffer().get())
-            ->native_handle());
-
-    if (native_handle == nullptr)
-      return;
-
-    ID3D11Device* render_device = native_handle->d3d11_device;
-    ID3D11VideoDevice* render_video_device = native_handle->d3d11_video_device;
-    ID3D11Texture2D* texture = native_handle->texture;
-    ID3D11VideoContext* render_context = native_handle->context;
-    int index = native_handle->array_index;
-
-    uint16_t width = frame.video_frame_buffer()->width();
-    uint16_t height = frame.video_frame_buffer()->height();
-
-    if (width == 0 || height == 0)
-      return;
-
-    if (render_device == nullptr || render_video_device == nullptr || texture == nullptr)
-      return;
-
-    D3D11VAHandle* render_ptr = new D3D11VAHandle();
-    render_ptr->texture = texture;
-    render_ptr->array_index = index;
-    render_ptr->d3d11_device = render_device;
-    render_ptr->d3d11_video_device = render_video_device;
-    render_ptr->context = render_context;
-    render_ptr->side_data_size = native_handle->side_data_size;
-    render_ptr->decode_start = native_handle->decode_start;
-    render_ptr->decode_end = native_handle->decode_end;
-    render_ptr->frame_size = native_handle->frame_size;
-    render_ptr->start_duration = native_handle->start_duration;
-    render_ptr->last_duration = native_handle->last_duration;
-    render_ptr->packet_loss = native_handle->packet_loss;
-    if (native_handle->side_data_size > 0)
-      memcpy(&render_ptr->side_data[0], &native_handle->side_data[0],
-             native_handle->side_data_size);
-    if (native_handle->cursor_data_size > 0)
-      memcpy(&render_ptr->cursor_data[0], &native_handle->cursor_data[0],
-             native_handle->cursor_data_size);
-    Resolution resolution(frame.width(), frame.height());
-    std::unique_ptr<VideoBuffer> video_buffer(new VideoBuffer{
-        (uint8_t*)render_ptr, resolution, VideoBufferType::kD3D11});
-
-    renderer_.RenderFrame(std::move(video_buffer));
-#else
-    return;
+std::shared_ptr<D3D11VAHandle> WebrtcVideoRendererImpl::Upload(
+    const webrtc::VideoFrame& frame) {
+  if (!upload_device_) {
+    CComPtr<ID3D11DeviceContext> context;
+    const UINT flags =
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                 flags, nullptr, 0, D3D11_SDK_VERSION,
+                                 &upload_device_, nullptr, &context)))
+      return nullptr;
+    upload_video_device_ = upload_device_;
+    upload_context_ = context;
+  }
+  if (!upload_video_device_ || !upload_context_)
+    return nullptr;
+  std::vector<uint8_t> pixels(webrtc::CalcBufferSize(
+      webrtc::VideoType::kARGB, frame.width(), frame.height()));
+  if (webrtc::ConvertFromI420(frame, webrtc::VideoType::kARGB, 0,
+                              pixels.data()) < 0)
+    return nullptr;
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = frame.width();
+  desc.Height = frame.height();
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+  D3D11_SUBRESOURCE_DATA initial{pixels.data(), desc.Width * 4, 0};
+  CComPtr<ID3D11Texture2D> texture;
+  if (FAILED(upload_device_->CreateTexture2D(&desc, &initial, &texture)))
+    return nullptr;
+  // A renderer can retain VideoBuffer beyond RenderFrame. Keep all COM
+  // pointers in its public handle valid for that lifetime.
+  auto handle = std::shared_ptr<D3D11VAHandle>(
+      new D3D11VAHandle(),
+      [texture, device = upload_device_, video = upload_video_device_,
+       context = upload_context_](D3D11VAHandle* p) { delete p; });
+  handle->texture = texture;
+  handle->array_index = 0;
+  handle->d3d11_device = upload_device_;
+  handle->d3d11_video_device = upload_video_device_;
+  handle->context = upload_context_;
+  handle->side_data_size = 0;
+  handle->cursor_data_size = 0;
+  handle->decode_start = handle->decode_end = 0;
+  handle->start_duration = handle->last_duration = 0;
+  handle->packet_loss = 0;
+  handle->frame_size = 0;
+  return handle;
+}
 #endif
+
+void WebrtcVideoRendererImpl::OnFrame(const webrtc::VideoFrame& frame) {
+  const auto renderer_type = renderer_.Type();
+  const Resolution resolution(frame.width(), frame.height());
+  const auto source = frame.video_frame_buffer();
+#if defined(WEBRTC_WIN)
+  if (renderer_type == VideoRendererType::kD3D11 &&
+      source->type() == webrtc::VideoFrameBuffer::Type::kNative) {
+    if (auto handle = NativeHandleBuffer::Find(
+            source.get(), NativeHandleBuffer::Layout::kD3D11VA)) {
+      std::shared_ptr<void> owner(handle, [source](void*) {});
+      renderer_.RenderFrame(std::unique_ptr<VideoBuffer>(
+          new VideoBuffer{static_cast<uint8_t*>(handle), resolution,
+                          VideoBufferType::kD3D11, std::move(owner)}));
+      return;
+    }
   }
-  VideoRendererType renderer_type = renderer_.Type();
-  if (renderer_type != VideoRendererType::kI420 &&
-      renderer_type != VideoRendererType::kARGB)
+#endif
+  auto i420 = source->ToI420();
+  if (!i420)
     return;
-  Resolution resolution(frame.width(), frame.height());
-  if (renderer_type == VideoRendererType::kARGB) {
-    uint8_t* buffer = new uint8_t[resolution.width * resolution.height * 4];
-    webrtc::ConvertFromI420(frame, webrtc::VideoType::kARGB, 0,
-                            static_cast<uint8_t*>(buffer));
-    std::unique_ptr<VideoBuffer> video_buffer(
-        new VideoBuffer{buffer, resolution, VideoBufferType::kARGB});
-    renderer_.RenderFrame(std::move(video_buffer));
-  } else {
-    uint8_t* buffer = new uint8_t[resolution.width * resolution.height * 3 / 2];
-    webrtc::ConvertFromI420(frame, webrtc::VideoType::kI420, 0,
-                            static_cast<uint8_t*>(buffer));
-    std::unique_ptr<VideoBuffer> video_buffer(
-        new VideoBuffer{buffer, resolution, VideoBufferType::kI420});
-    renderer_.RenderFrame(std::move(video_buffer));
+  auto cpu_frame = frame;
+  cpu_frame.set_video_frame_buffer(i420);
+#if defined(WEBRTC_WIN)
+  if (renderer_type == VideoRendererType::kD3D11) {
+    if (auto gpu = Upload(cpu_frame)) {
+      renderer_.RenderFrame(std::unique_ptr<VideoBuffer>(
+          new VideoBuffer{reinterpret_cast<uint8_t*>(gpu.get()), resolution,
+                          VideoBufferType::kD3D11, std::move(gpu)}));
+    }
+    return;
   }
+#endif
+  const bool argb = renderer_type == VideoRendererType::kARGB;
+  if (!argb && renderer_type != VideoRendererType::kI420)
+    return;
+  const auto format =
+      argb ? webrtc::VideoType::kARGB : webrtc::VideoType::kI420;
+  auto bytes = std::make_unique<uint8_t[]>(
+      webrtc::CalcBufferSize(format, frame.width(), frame.height()));
+  if (webrtc::ConvertFromI420(cpu_frame, format, 0, bytes.get()) < 0)
+    return;
+  renderer_.RenderFrame(std::unique_ptr<VideoBuffer>(
+      new VideoBuffer{bytes.release(), resolution,
+                      argb ? VideoBufferType::kARGB : VideoBufferType::kI420}));
 }
 }  // namespace base
 }  // namespace owt

@@ -33,12 +33,12 @@ std::unique_ptr<webrtc::VideoDecoder> ExternalVideoDecoderFactory::Create(
  
   if (absl::EqualsIgnoreCase(format.name, webrtc::kVp8CodecName) ||
       absl::EqualsIgnoreCase(format.name, webrtc::kH264CodecName)) {
-      return (std::unique_ptr<webrtc::VideoDecoder>)new MsdkVideoDecoder();
+    return std::make_unique<MsdkVideoDecoder>();
   } else if (absl::EqualsIgnoreCase(format.name, webrtc::kVp9CodecName)) {
     return webrtc::VP9Decoder::Create();
 #ifdef WEBRTC_USE_H265
   } else if (absl::EqualsIgnoreCase(format.name, webrtc::kH265CodecName)) {
-    //return MSDKVideoDecoder::Create(cricket::VideoCodec(format));
+    return std::make_unique<MsdkVideoDecoder>();
 #endif
   }
 

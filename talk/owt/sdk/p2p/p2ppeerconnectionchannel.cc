@@ -1,6 +1,7 @@
 // Copyright (C) <2018> Intel Corporation
 //
 // SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
 #include <thread>
 #include <vector>
 #include "talk/owt/sdk/base/eventtrigger.h"
@@ -713,6 +714,8 @@ void P2PPeerConnectionChannel::OnAddStream(
   std::shared_ptr<RemoteStream> remote_stream(
       new RemoteStream(stream.get(), remote_id_));
   encoded_audio_receivers_.AddStream(stream->id(), remote_stream->encoded_audio_observation_);
+  encoded_video_routes_.AddReceiverStream(
+      stream->id(), remote_stream->encoded_video_processing_);
   EventTrigger::OnEvent1<P2PPeerConnectionChannelObserver*,
                          std::allocator<P2PPeerConnectionChannelObserver*>,
                          void (owt::p2p::P2PPeerConnectionChannelObserver::*)(
@@ -730,6 +733,7 @@ void P2PPeerConnectionChannel::OnAddStream(
 void P2PPeerConnectionChannel::OnRemoveStream(
     webrtc::scoped_refptr<MediaStreamInterface> stream) {
   encoded_audio_receivers_.RemoveStream(stream->id());
+  encoded_video_routes_.RemoveReceiverStream(stream->id());
   if (remote_streams_.find(stream->id()) == remote_streams_.end()) {
     RTC_LOG(LS_WARNING) << "Remove an invalid stream.";
     RTC_DCHECK(false);
@@ -1121,9 +1125,12 @@ void P2PPeerConnectionChannel::Unpublish(
     return;
   }
   RTC_CHECK(stream->MediaStream());
+  const std::string stream_id = stream->MediaStream()->id();
   {
-    std::lock_guard<std::mutex> lock(published_streams_mutex_);
-    auto it = published_streams_.find(stream->MediaStream()->id());
+    std::scoped_lock lock(published_streams_mutex_,
+                          local_stream_tracks_info_mutex_,
+                          pending_unpublish_streams_mutex_);
+    auto it = published_streams_.find(stream_id);
     if (it == published_streams_.end()) {
       if (on_failure) {
         event_queue_->PostTask([on_failure] {
@@ -1136,9 +1143,9 @@ void P2PPeerConnectionChannel::Unpublish(
       return;
     }
     published_streams_.erase(it);
-  }
-  {
-    std::lock_guard<std::mutex> lock(pending_unpublish_streams_mutex_);
+    std::erase_if(local_stream_tracks_info_, [&](const auto& entry) {
+      return entry.second == stream_id;
+    });
     pending_unpublish_streams_.push_back(stream);
   }
   if (on_success) {
@@ -1276,14 +1283,40 @@ void P2PPeerConnectionChannel::DisableSendingStop() {
 }
 void P2PPeerConnectionChannel::DrainPendingStreams() {
   RTC_LOG(LS_INFO) << "Draining pending stream";
+  auto* signaling = PeerConnectionDependencyFactory::Get()->SignalingThread();
+  if (!signaling->IsCurrent()) {
+    signaling->BlockingCall([this] { DrainPendingStreams(); });
+    return;
+  }
+  if (!peer_connection_ ||
+      SignalingState() != webrtc::PeerConnectionInterface::kStable)
+    return;
   ChangeSessionState(kSessionStateConnecting);
   bool negotiation_needed = false;
-  // First to publish the pending_publish_streams_ list.
+  // Release an old sender before publishing the same track or MSID again.
+  std::vector<std::shared_ptr<LocalStream>> removals, additions;
   {
-    std::lock_guard<std::mutex> lock(pending_publish_streams_mutex_);
-    for (auto it = pending_publish_streams_.begin();
-         it != pending_publish_streams_.end(); ++it) {
-      std::shared_ptr<LocalStream> stream = *it;
+    std::scoped_lock lock(pending_publish_streams_mutex_,
+                          pending_unpublish_streams_mutex_);
+    removals.swap(pending_unpublish_streams_);
+    additions.swap(pending_publish_streams_);
+  }
+  for (const auto& stream : removals) {
+    const auto stream_id = stream->MediaStream()->id();
+    encoded_video_routes_.RemoveSenderStream(stream_id);
+    if (stream->EncodedAudioFormat())
+      RemoveEncodedAudioSender(stream_id);
+    // Unified Plan permits a stream's audio and video to use different senders.
+    for (const auto& sender : peer_connection_->GetSenders()) {
+      const auto ids = sender->stream_ids();
+      if (sender->track() &&
+          std::find(ids.begin(), ids.end(), stream_id) != ids.end())
+        peer_connection_->RemoveTrackOrError(sender);
+    }
+    negotiation_needed = true;
+  }
+  {
+    for (const auto& stream : additions) {
       std::string audio_track_source = "mic";
       std::string video_track_source = "camera";
       if (stream->Source().audio == owt::base::AudioSourceInfo::kScreenCast) {
@@ -1329,7 +1362,10 @@ void P2PPeerConnectionChannel::DrainPendingStreams() {
         track_info[kTrackIdKey] = track->id();
         track_info[kTrackSourceKey] = video_track_source;
         track_sources.append(track_info);
-        peer_connection_->AddTrack(track, {media_stream->id()});
+        auto added = peer_connection_->AddTrack(track, {media_stream->id()});
+        if (added.ok())
+          BindVideoSender(added.value(), media_stream->id(),
+                          stream->encoded_video_processing_);
       }
       // The second signaling message of track sources to remote peer.
       Json::Value json_track_sources;
@@ -1347,26 +1383,7 @@ void P2PPeerConnectionChannel::DrainPendingStreams() {
       SendSignalingMessage(json_stream_info);
       negotiation_needed = true;
     }
-    pending_publish_streams_.clear();
   }
-  // Then to unpublish the pending_unpublish_streams_ list.
-  {
-    std::lock_guard<std::mutex> lock(pending_unpublish_streams_mutex_);
-    for (auto it = pending_unpublish_streams_.begin();
-         it != pending_unpublish_streams_.end(); ++it) {
-      std::shared_ptr<LocalStream> stream = *it;
-      webrtc::MediaStreamInterface* media_stream = stream->MediaStream();
-      RTC_CHECK(peer_connection_);
-      // TODO: Stop sender instead.
-      if (stream->EncodedAudioFormat())
-        RemoveEncodedAudioSender(media_stream->id());
-      else
-        peer_connection_->RemoveStream(media_stream);
-      negotiation_needed = true;
-    }
-    pending_unpublish_streams_.clear();
-  }
-
   if (negotiation_needed) {
     OnNegotiationNeeded();
   }
@@ -1390,8 +1407,14 @@ void P2PPeerConnectionChannel::ClosePeerConnection() {
 }
 void P2PPeerConnectionChannel::CheckWaitedList() {
   RTC_LOG(LS_INFO) << "CheckWaitedList";
-  if (!pending_publish_streams_.empty() ||
-      !pending_unpublish_streams_.empty()) {
+  bool has_pending_streams;
+  {
+    std::scoped_lock lock(pending_publish_streams_mutex_,
+                          pending_unpublish_streams_mutex_);
+    has_pending_streams =
+        !pending_publish_streams_.empty() || !pending_unpublish_streams_.empty();
+  }
+  if (has_pending_streams) {
     DrainPendingStreams();
   } else if (negotiation_needed_) {
     CreateOffer();

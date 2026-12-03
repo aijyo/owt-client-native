@@ -1,0 +1,110 @@
+diff --git a/api/audio/audio_processing.h b/api/audio/audio_processing.h
+--- a/api/audio/audio_processing.h
++++ b/api/audio/audio_processing.h
+@@ -20,6 +20,7 @@
+ #include <optional>
+ #include <span>
+ #include <string>
++#include <utility>
+ 
+ #include "absl/base/nullability.h"
+ #include "absl/strings/string_view.h"
+@@ -36,6 +37,7 @@
+ 
+ class AecDump;
+ class AudioBuffer;
++class AudioFrame;
+ 
+ class StreamConfig;
+ class ProcessingConfig;
+@@ -484,6 +486,23 @@
+     } value_;
+   };
+ 
++  // Optional native device path hooks, installed before publishing this APM
++  // to the voice engine. Capture and render callbacks may run concurrently.
++  class NativeAudioHooks {
++   public:
++    virtual ~NativeAudioHooks() = default;
++    virtual bool ReplacesEchoCanceller() const = 0;
++    virtual void BeforeCaptureProcessing(AudioFrame& frame, uint32_t delay_ms) = 0;
++    virtual void AfterCaptureProcessing(AudioFrame& frame) = 0;
++    virtual void ProcessMixedPlayout(AudioFrame& frame) = 0;
++    virtual void AnalyzePlayout(const int16_t* data, int rate,
++                                size_t channels, size_t frames) = 0;
++  };
++  void SetNativeAudioHooks(std::unique_ptr<NativeAudioHooks> hooks) {
++    native_audio_hooks_ = std::move(hooks);
++  }
++  NativeAudioHooks* native_audio_hooks() const { return native_audio_hooks_.get(); }
++
+   ~AudioProcessing() override {}
+ 
+   // Initializes internal states, while retaining all user settings. This
+@@ -717,6 +736,9 @@
+   // clock drift effect which impacts the performance of (for example) echo
+   // cancellation.
+   static int GetFrameSize(int sample_rate_hz) { return sample_rate_hz / 100; }
++
++ private:
++  std::unique_ptr<NativeAudioHooks> native_audio_hooks_;
+ };
+ 
+ class AudioProcessingBuilderInterface {
+diff --git a/audio/audio_transport_impl.cc b/audio/audio_transport_impl.cc
+--- a/audio/audio_transport_impl.cc
++++ b/audio/audio_transport_impl.cc
+@@ -62,11 +62,18 @@
+                          AudioFrame* audio_frame) {
+   RTC_DCHECK(audio_frame);
+   if (audio_processing) {
++    auto* hooks = audio_processing->native_audio_hooks();
++    if (hooks) {
++      hooks->BeforeCaptureProcessing(*audio_frame, delay_ms);
++    }
+     audio_processing->set_stream_delay_ms(delay_ms);
+     audio_processing->set_stream_key_pressed(key_pressed);
+     int error = ProcessAudioFrame(audio_processing, audio_frame);
+ 
+     RTC_DCHECK_EQ(0, error) << "ProcessStream() error: " << error;
++    if (hooks && error == AudioProcessing::kNoError) {
++      hooks->AfterCaptureProcessing(*audio_frame);
++    }
+   }
+ 
+   if (swap_stereo_channels) {
+@@ -236,6 +243,10 @@
+   *elapsed_time_ms = mixed_frame_.elapsed_time_ms_;
+   *ntp_time_ms = mixed_frame_.ntp_time_ms_;
+ 
++  auto* hooks = audio_processing_ ? audio_processing_->native_audio_hooks() : nullptr;
++  if (hooks) {
++    hooks->ProcessMixedPlayout(mixed_frame_);
++  }
+   if (audio_processing_) {
+     const auto error =
+         ProcessReverseAudioFrame(audio_processing_, &mixed_frame_);
+@@ -245,4 +256,7 @@
+   InterleavedView<int16_t> resampled(static_cast<int16_t*>(audioSamples),
+                                      nSamples, nChannels);
+   Resample(mixed_frame_, samplesPerSec, &render_resampler_, resampled);
++  if (hooks) {
++    hooks->AnalyzePlayout(resampled.data().data(), samplesPerSec, nChannels, nSamples);
++  }
+   nSamplesOut = resampled.size();
+diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
+--- a/media/engine/webrtc_voice_engine.cc
++++ b/media/engine/webrtc_voice_engine.cc
+@@ -668,6 +668,12 @@
+   }
+ #endif
+ 
++  // Both the hardware ADM option and the software APM must remain off when
++  // the caller supplies an echo canceller on the native capture path.
++  if (apm_ && apm_->native_audio_hooks() &&
++      apm_->native_audio_hooks()->ReplacesEchoCanceller()) {
++    options.echo_cancellation = false;
++  }
+   if (options.echo_cancellation) {
+     // Check if platform supports built-in EC. Currently only supported on
+     // Android and in combination with Java based audio layer.

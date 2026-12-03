@@ -5,6 +5,7 @@
 #include "modules/video_capture/video_capture.h"
 #include "pc/video_track_source.h"
 #include "talk/owt/sdk/base/vcmcapturer.h"
+#include "talk/owt/sdk/base/videotrackprocessing.h"
 #include "webrtc/api/video/video_source_interface.h"
 #include "webrtc/modules/video_capture/video_capture_factory.h"
 #include "rtc_base/crypto_random.h"
@@ -13,6 +14,10 @@
 #include "talk/owt/sdk/base/customizedframescapturer.h"
 #include "talk/owt/sdk/base/webrtcaudiorendererimpl.h"
 #include "talk/owt/sdk/base/encodedaudioreceiver.h"
+#include "talk/owt/sdk/base/audiotrackprocessing.h"
+#include "talk/owt/sdk/base/audiocapturebranch.h"
+#include "talk/owt/sdk/base/audioprocessinghooks.h"
+#include "talk/owt/sdk/base/encodedvideoframepipeline.h"
 #include "talk/owt/sdk/base/webrtcvideorendererimpl.h"
 #include "talk/owt/sdk/include/cpp/owt/base/framegeneratorinterface.h"
 
@@ -39,6 +44,21 @@
 using namespace webrtc;
 namespace owt {
 namespace base {
+
+// Remove the sink from the same track even after a subscription is replaced.
+class AttachedAudioPlayer {
+ public:
+  AttachedAudioPlayer(webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
+                      AudioPlayerInterface& player)
+      : track_(std::move(track)), sink_(player) {
+    track_->AddSink(&sink_);
+  }
+  ~AttachedAudioPlayer() { track_->RemoveSink(&sink_); }
+
+ private:
+  webrtc::scoped_refptr<webrtc::AudioTrackInterface> track_;
+  WebrtcAudioRendererImpl sink_;
+};
 
 class CapturerTrackSource : public webrtc::VideoTrackSource {
  public:
@@ -76,14 +96,11 @@ class CapturerTrackSource : public webrtc::VideoTrackSource {
   std::unique_ptr<owt::base::VcmCapturer> capturer_;
 };
 
+Stream::Stream() : Stream("") {}
+
+Stream::Stream(const std::string& id)
+    : media_stream_(nullptr),
 #if defined(WEBRTC_WIN)
-Stream::Stream()
-    : media_stream_(nullptr),
-      renderer_impl_(nullptr),
-      audio_renderer_impl_(nullptr),
-#if defined(OWT_USE_MSDK)
-      d3d11_renderer_impl_(nullptr),
-#endif
 #ifdef OWT_ENABLE_QUIC
       source_(AudioSourceInfo::kUnknown,
               VideoSourceInfo::kUnknown,
@@ -91,43 +108,25 @@ Stream::Stream()
 #else
       source_(AudioSourceInfo::kUnknown, VideoSourceInfo::kUnknown),
 #endif
-      ended_(false),
-      id_("") {}
-Stream::Stream(const std::string& id)
-    : media_stream_(nullptr),
-      renderer_impl_(nullptr),
-      audio_renderer_impl_(nullptr),
-#if defined(OWT_USE_MSDK)
-      d3d11_renderer_impl_(nullptr),
-#endif
-#ifdef OWT_ENABLE_QUIC
-      source_(AudioSourceInfo::kUnknown,
-              VideoSourceInfo::kUnknown,
-              DataSourceInfo::kUnknown),
-#else
-      source_(AudioSourceInfo::kUnknown, VideoSourceInfo::kUnknown),
 #endif
       ended_(false),
-      id_(id) {}
-#elif defined(WEBRTC_LINUX)
-Stream::Stream()
-    : media_stream_(nullptr), renderer_impl_(nullptr), audio_renderer_impl_(nullptr), va_renderer_impl_(nullptr), ended_(false), id_("") {}
-Stream::Stream(const std::string& id)
-    : media_stream_(nullptr), renderer_impl_(nullptr),  audio_renderer_impl_(nullptr), va_renderer_impl_(nullptr), ended_(false), id_(id) {}
-#else
-Stream::Stream()
-    : media_stream_(nullptr), renderer_impl_(nullptr), audio_renderer_impl_(nullptr), ended_(false), id_("") {}
-Stream::Stream(const std::string& id)
-    : media_stream_(nullptr), renderer_impl_(nullptr),  audio_renderer_impl_(nullptr), ended_(false), id_(id) {}
-#endif
+      id_(id),
+      encoded_video_processing_(std::make_shared<EncodedVideoProcessing>()) {
+}
 
 Stream::Stream(MediaStreamInterface* media_stream, StreamSourceInfo source)
-    : media_stream_(nullptr),
-#if defined(WEBRTC_LINUX)
-      va_renderer_impl_(nullptr),
-#endif
-      source_(source) {
+    : Stream() {
+  source_ = source;
   MediaStream(media_stream);
+}
+
+void Stream::AttachEncodedVideoFrameProcessor(
+    std::shared_ptr<EncodedVideoFrameProcessor> processor) {
+  encoded_video_processing_->Attach(std::move(processor));
+}
+
+void Stream::DetachEncodedVideoFrameProcessor() {
+  encoded_video_processing_->Attach(nullptr);
 }
 
 MediaStreamInterface* Stream::MediaStream() const {
@@ -135,7 +134,7 @@ MediaStreamInterface* Stream::MediaStream() const {
 }
 Stream::~Stream() {
   RTC_LOG(LS_ERROR)<<"~Stream.";
-  DetachVideoRenderer();
+  video_render_bindings_.reset();
   DetachAudioPlayer();
   if (media_stream_)
     media_stream_->Release();
@@ -145,11 +144,98 @@ void Stream::MediaStream(MediaStreamInterface* media_stream) {
     RTC_DCHECK(false);
     return;
   }
-  if (media_stream_ != nullptr) {
-    media_stream_->Release();
+  webrtc::scoped_refptr<MediaStreamInterface> previous;
+  std::unique_ptr<AudioTrackProcessing> old_processing;
+  std::unique_ptr<AttachedAudioPlayer> old_player;
+  std::shared_ptr<VideoRenderBindings> old_video;
+  {
+    std::lock_guard<std::mutex> lock(media_stream_mutex_);
+    if (media_stream_ == media_stream)
+      return;
+    previous.swap(&media_stream_);
+    old_processing = std::move(audio_track_processing_);
+    old_player = std::move(audio_player_);
+    old_video = std::move(video_render_bindings_);
+    media_stream->AddRef();
+    media_stream_ = media_stream;
   }
-  media_stream_ = media_stream;
-  media_stream_->AddRef();
+}
+
+std::vector<std::string> Stream::AudioTrackIds() const {
+  auto media = MediaStreamSnapshot();
+  std::vector<std::string> ids;
+  if (media) {
+    for (const auto& track : media->GetAudioTracks())
+      ids.push_back(track->id());
+  }
+  return ids;
+}
+
+bool Stream::SetAudioFrameProcessor(
+    const std::string& track_id,
+    std::shared_ptr<AudioFrameProcessorInterface> processor) {
+  return SetAudioProcessor(track_id, std::move(processor),
+                           AudioProcessorStage::kTrack);
+}
+
+void Stream::ClearAudioTrackProcessing() {
+  std::unique_ptr<AudioTrackProcessing> previous;
+  {
+    std::lock_guard<std::mutex> lock(media_stream_mutex_);
+    previous = std::move(audio_track_processing_);
+  }
+}
+
+bool LocalStream::SetAudioCaptureFrameProcessor(
+    const std::string& track_id,
+    std::shared_ptr<AudioFrameProcessorInterface> processor) {
+  return SetAudioProcessor(track_id, std::move(processor),
+                           AudioProcessorStage::kBeforeCaptureProcessing);
+}
+
+bool Stream::SetAudioProcessor(
+    const std::string& track_id,
+    std::shared_ptr<AudioFrameProcessorInterface> processor,
+    AudioProcessorStage stage) {
+  auto media = MediaStreamSnapshot();
+  if (!media)
+    return false;
+  auto tracks = media->GetAudioTracks();
+  auto found =
+      std::find_if(tracks.begin(), tracks.end(), [&](const auto& track) {
+        return track_id.empty() ? tracks.size() == 1 : track->id() == track_id;
+      });
+  if (found == tracks.end())
+    return false;
+  auto* source = (*found)->GetSource();
+  if (!source || source->ProvidesEncodedAudio())
+    return false;
+  auto slot = source->track_audio_processing();
+  std::shared_ptr<webrtc::TrackCaptureBranch> branch;
+  if (stage == AudioProcessorStage::kBeforeCaptureProcessing && processor) {
+    if (!GetAudioProcessingHookRegistry().SupportsCaptureBranch())
+      return false;
+    branch = CreateAudioCaptureBranch(
+        PeerConnectionDependencyFactory::Get()->GetEnvironment(),
+        std::move(processor));
+    if (!branch)
+      return false;
+  }
+  std::shared_ptr<webrtc::TrackAudioProcessor> previous;
+  std::shared_ptr<webrtc::TrackCaptureBranch> previous_branch;
+  {
+    std::lock_guard<std::mutex> lock(media_stream_mutex_);
+    if (media.get() != media_stream_)
+      return false;
+    if (!audio_track_processing_)
+      audio_track_processing_ = std::make_unique<AudioTrackProcessing>();
+    if (stage == AudioProcessorStage::kTrack)
+      previous = audio_track_processing_->Set(slot, std::move(processor));
+    else
+      previous_branch =
+          audio_track_processing_->SetCaptureBranch(slot, std::move(branch));
+  }
+  return true;
 }
 std::string Stream::Id() const {
   return id_;
@@ -169,6 +255,107 @@ void Stream::DisableAudio() {
 void Stream::EnableAudio() {
   SetAudioTracksEnabled(true);
 }
+std::vector<std::string> Stream::VideoTrackIds() const {
+  std::vector<std::string> ids;
+  auto media = MediaStreamSnapshot();
+  if (media) {
+    for (const auto& track : media->GetVideoTracks())
+      ids.push_back(track->id());
+  }
+  return ids;
+}
+
+namespace {
+webrtc::scoped_refptr<webrtc::VideoTrackInterface> SelectVideoTrack(
+    MediaStreamInterface* stream,
+    const std::string& id) {
+  if (!stream)
+    return nullptr;
+  const auto tracks = stream->GetVideoTracks();
+  if (id.empty())
+    return tracks.size() == 1 ? tracks.front() : nullptr;
+  for (const auto& track : tracks) {
+    if (track->id() == id)
+      return track;
+  }
+  return nullptr;
+}
+}  // namespace
+
+webrtc::scoped_refptr<MediaStreamInterface> Stream::MediaStreamSnapshot()
+    const {
+  std::lock_guard<std::mutex> lock(media_stream_mutex_);
+  return webrtc::scoped_refptr<MediaStreamInterface>(media_stream_);
+}
+
+std::shared_ptr<VideoRenderBindings> Stream::VideoBindingsFor(
+    MediaStreamInterface* media) {
+  auto* worker = PeerConnectionDependencyFactory::Get()->WorkerThread();
+  std::lock_guard<std::mutex> lock(media_stream_mutex_);
+  if (media != media_stream_)
+    return nullptr;
+  if (!video_render_bindings_)
+    video_render_bindings_ = std::make_shared<VideoRenderBindings>(worker);
+  return video_render_bindings_;
+}
+
+bool LocalStream::AddProcessedVideoTrack(
+    MediaStreamInterface* stream,
+    const std::string& id,
+    webrtc::VideoTrackSourceInterface* source) {
+  auto slot = std::make_shared<VideoProcessorSlot>();
+  auto wrapped = MakeProcessingVideoSource(source, slot);
+  auto track = PeerConnectionDependencyFactory::Get()->CreateLocalVideoTrack(
+      id, wrapped.get());
+  if (!track || !stream->AddTrack(track))
+    return false;
+  video_processors_.emplace(id, std::move(slot));
+  return true;
+}
+
+bool LocalStream::SetVideoFrameProcessor(
+    const std::string& id,
+    std::shared_ptr<VideoFrameProcessorInterface> processor) {
+  auto media = MediaStreamSnapshot();
+  const auto track = SelectVideoTrack(media.get(), id);
+  if (!track)
+    return false;
+  const auto track_id = track->id();
+  std::shared_ptr<VideoFrameProcessorInterface> retired;
+  {
+    std::lock_guard<std::mutex> lock(video_processor_mutex_);
+    auto it = video_processors_.find(track_id);
+    if (it == video_processors_.end())
+      return false;
+    retired = it->second->Set(std::move(processor));
+  }
+  return true;
+}
+
+void LocalStream::ClearVideoProcessors() {
+  decltype(video_processors_) slots;
+  {
+    std::lock_guard<std::mutex> lock(video_processor_mutex_);
+    video_processors_.swap(slots);
+  }
+  for (const auto& [track_id, slot] : slots)
+    slot->Set(nullptr);
+}
+
+bool RemoteStream::SetVideoFrameProcessor(
+    const std::string& id,
+    std::shared_ptr<VideoFrameProcessorInterface> processor) {
+  auto media = MediaStreamSnapshot();
+  auto track = SelectVideoTrack(media.get(), id);
+  if (!track)
+    return false;
+  auto bindings = VideoBindingsFor(media.get());
+  if (!bindings)
+    return false;
+  bindings->SetProcessor(std::move(track), std::move(processor));
+  return true;
+}
+
 void Stream::SetVideoTracksEnabled(bool enabled) {
   if (media_stream_ == nullptr)
     return;
@@ -187,38 +374,36 @@ void Stream::SetAudioTracksEnabled(bool enabled) {
 }
 
 void Stream::AttachAudioPlayer(AudioPlayerInterface& player) {
-  if (media_stream_ == nullptr) {
+  auto media = MediaStreamSnapshot();
+  if (!media) {
     RTC_LOG(LS_ERROR) << "Cannot attach to empty stream.";
     return;
   }
-  auto audio_tracks = media_stream_->GetAudioTracks();
-  if (audio_tracks.size() == 0) {
+  auto audio_tracks = media->GetAudioTracks();
+  if (audio_tracks.empty()) {
     RTC_LOG(LS_ERROR) << "Attach failed because of no audio tracks.";
     return;
   } else if (audio_tracks.size() > 1) {
     RTC_LOG(LS_WARNING)
-        << "There are more than one audio tracks, the first one "
-           "will be attachecd to renderer.";
+        << "Attaching the audio player to the first audio track.";
   }
-  WebrtcAudioRendererImpl* old_renderer =
-      audio_renderer_impl_ ? audio_renderer_impl_ : nullptr;
-  audio_renderer_impl_ = new WebrtcAudioRendererImpl(player);
-  if (old_renderer) {
-    audio_tracks[0]->RemoveSink(old_renderer);
+  auto binding =
+      std::make_unique<AttachedAudioPlayer>(audio_tracks.front(), player);
+  {
+    std::lock_guard<std::mutex> lock(media_stream_mutex_);
+    if (media.get() == media_stream_)
+      audio_player_.swap(binding);
   }
-  audio_tracks[0]->AddSink(audio_renderer_impl_);
-  if (old_renderer)
-    delete old_renderer;
-  RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
 }
 
 #if defined(WEBRTC_LINUX)
 void Stream::AttachVideoRenderer(VideoRendererVaInterface& renderer) {
-  if (media_stream_ == nullptr) {
+  auto media = MediaStreamSnapshot();
+  if (!media) {
     RTC_LOG(LS_ERROR) << "Cannot attach an audio only stream to a renderer.";
     return;
   }
-  auto video_tracks = media_stream_->GetVideoTracks();
+  auto video_tracks = media->GetVideoTracks();
   if (video_tracks.size() == 0) {
     RTC_LOG(LS_ERROR) << "Attach failed because of no video tracks.";
     return;
@@ -228,24 +413,23 @@ void Stream::AttachVideoRenderer(VideoRendererVaInterface& renderer) {
            "will be attachecd to renderer.";
   }
 
-  WebrtcVideoRendererVaImpl* old_renderer =
-      va_renderer_impl_ ? va_renderer_impl_ : nullptr;
-  va_renderer_impl_ = new WebrtcVideoRendererVaImpl(renderer);
-  video_tracks[0]->AddOrUpdateSink(va_renderer_impl_, webrtc::VideoSinkWants());
-  if (old_renderer)
-    delete old_renderer;
-  RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
+  auto bindings = VideoBindingsFor(media.get());
+  if (bindings)
+    bindings->SetRenderer(
+        video_tracks.front(), VideoRenderBindings::Renderer::kVa,
+        std::make_unique<WebrtcVideoRendererVaImpl>(renderer));
 }
 
 #endif
 
 #if defined(OWT_USE_MSDK) && defined(WEBRTC_WIN)
 void Stream::AttachVideoRenderer(VideoRenderWindow& render_window) {
-  if (media_stream_ == nullptr) {
+  auto media = MediaStreamSnapshot();
+  if (!media) {
     RTC_LOG(LS_ERROR) << "Cannot attach an audio only stream to a renderer.";
     return;
   }
-  auto video_tracks = media_stream_->GetVideoTracks();
+  auto video_tracks = media->GetVideoTracks();
   if (video_tracks.size() == 0) {
     RTC_LOG(LS_ERROR) << "Attach failed because of no video tracks.";
     return;
@@ -254,24 +438,23 @@ void Stream::AttachVideoRenderer(VideoRenderWindow& render_window) {
         << "There are more than one video tracks, the first one "
            "will be attachecd to renderer.";
   }
-  WebrtcVideoRendererD3D11Impl* old_renderer =
-      d3d11_renderer_impl_ ? d3d11_renderer_impl_ : nullptr;
-  d3d11_renderer_impl_ =
-      new WebrtcVideoRendererD3D11Impl(render_window.GetWindowHandle());
-  video_tracks[0]->AddOrUpdateSink(d3d11_renderer_impl_, webrtc::VideoSinkWants());
-  if (old_renderer)
-    delete old_renderer;
-  RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
+  auto bindings = VideoBindingsFor(media.get());
+  if (bindings)
+    bindings->SetRenderer(video_tracks.front(),
+                          VideoRenderBindings::Renderer::kWindow,
+                          std::make_unique<WebrtcVideoRendererD3D11Impl>(
+                              render_window.GetWindowHandle()));
 }
 #endif
 
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
 void Stream::AttachVideoRenderer(VideoRendererInterface& renderer) {
-  if (media_stream_ == nullptr) {
+  auto media = MediaStreamSnapshot();
+  if (!media) {
     RTC_LOG(LS_ERROR) << "Cannot attach an audio only stream to a renderer.";
     return;
   }
-  auto video_tracks = media_stream_->GetVideoTracks();
+  auto video_tracks = media->GetVideoTracks();
   if (video_tracks.size() == 0) {
     RTC_LOG(LS_ERROR) << "Attach failed because of no video tracks.";
     return;
@@ -280,76 +463,30 @@ void Stream::AttachVideoRenderer(VideoRendererInterface& renderer) {
         << "There are more than one video tracks, the first one "
            "will be attachecd to renderer.";
   }
-  WebrtcVideoRendererImpl* old_renderer =
-      renderer_impl_ ? renderer_impl_ : nullptr;
-  renderer_impl_ = new WebrtcVideoRendererImpl(renderer);
-  video_tracks[0]->AddOrUpdateSink(renderer_impl_, webrtc::VideoSinkWants());
-  if (old_renderer)
-    delete old_renderer;
-  RTC_LOG(LS_INFO) << "Attached the stream to a renderer.";
+  auto bindings = VideoBindingsFor(media.get());
+  if (bindings)
+    bindings->SetRenderer(video_tracks.front(),
+                          VideoRenderBindings::Renderer::kApplication,
+                          std::make_unique<WebrtcVideoRendererImpl>(renderer));
 }
 #endif
 
 void Stream::DetachAudioPlayer() {
-  if (media_stream_ == nullptr)
-    return;
-
-  auto audio_tracks = media_stream_->GetAudioTracks();
-  if (audio_tracks.size() == 0)
-    return;
-
-  if (audio_renderer_impl_ != nullptr) {
-    audio_tracks[0]->RemoveSink(audio_renderer_impl_);
-    delete audio_renderer_impl_;
-    audio_renderer_impl_ = nullptr;
+  std::unique_ptr<AttachedAudioPlayer> previous;
+  {
+    std::lock_guard<std::mutex> lock(media_stream_mutex_);
+    previous = std::move(audio_player_);
   }
 }
 
 void Stream::DetachVideoRenderer() {
-#if defined(OWT_USE_MSDK)
-#if defined(WEBRTC_WIN)
-  if (media_stream_ == nullptr ||
-      (renderer_impl_ == nullptr && d3d11_renderer_impl_ == nullptr))
-    return;
-#elif defined(WEBRTC_LINUX)
-  if (media_stream_ == nullptr ||
-      (renderer_impl_ == nullptr && va_renderer_impl_ == nullptr))
-    return;
-#else
-  if (media_stream_ == nullptr || renderer_impl_ == nullptr)
-    return;
-#endif
-  auto video_tracks = media_stream_->GetVideoTracks();
-  if (video_tracks.size() == 0)
-    return;
-  // Detach from the first stream.
-  if (renderer_impl_ != nullptr) {
-    video_tracks[0]->RemoveSink(renderer_impl_);
-    delete renderer_impl_;
-    renderer_impl_ = nullptr;
+  std::shared_ptr<VideoRenderBindings> bindings;
+  {
+    std::lock_guard<std::mutex> lock(media_stream_mutex_);
+    bindings = video_render_bindings_;
   }
-#if defined(WEBRTC_WIN)
-  if (d3d11_renderer_impl_ != nullptr) {
-    video_tracks[0]->RemoveSink(d3d11_renderer_impl_);
-    delete d3d11_renderer_impl_;
-    d3d11_renderer_impl_ = nullptr;
-  }
-#endif
-#if defined(WEBRTC_LINUX)
-  if (va_renderer_impl_ != nullptr) {
-    video_tracks[0]->RemoveSink(va_renderer_impl_);
-    delete va_renderer_impl_;
-    va_renderer_impl_ = nullptr;
-  }
-#endif
-#endif
-#if defined(WEBRTC_LINUX) && defined(OWT_USE_MSDK)
-  if (va_renderer_impl_ != nullptr) {
-    video_tracks[0]->RemoveSink(va_renderer_impl_);
-    delete va_renderer_impl_;
-    va_renderer_impl_ = nullptr;
-  }
-#endif
+  if (bindings)
+    bindings->DetachRenderers();
 }
 
 StreamSourceInfo Stream::Source() const {
@@ -409,6 +546,7 @@ LocalStream::LocalStream(MediaStreamInterface* media_stream,
     : Stream(media_stream, source) {}
 
 LocalStream::~LocalStream() {
+  ClearVideoProcessors();
   RTC_LOG(LS_INFO) << "Destroy LocalCameraStream.";
   if (media_stream_ != nullptr) {
     // Remove all tracks before dispose stream.
@@ -549,15 +687,12 @@ LocalStream::LocalStream(const LocalCameraStreamParameters& parameters,
       return;
     }
     std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
-    scoped_refptr<VideoTrackInterface> video_track =
-        pcd_factory->CreateLocalVideoTrack(video_track_id, source.get());
-    if (!video_track) {
+    if (!AddProcessedVideoTrack(stream.get(), video_track_id, source.get())) {
       RTC_LOG(LS_ERROR)
           << "Failed to create video track. Please check device availability.";
       error_code = static_cast<int>(ExceptionType::kLocalNotSupported);
       return;
     }
-    stream->AddTrack(video_track);
   }
   source_.video = VideoSourceInfo::kCamera;
   source_.audio = AudioSourceInfo::kMic;
@@ -583,13 +718,17 @@ LocalStream::LocalStream(const bool is_audio_enabled,
     stream->AddTrack(audio_track);
   }
   std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
-  scoped_refptr<VideoTrackInterface> video_track =
-      pcd_factory->CreateLocalVideoTrack(video_track_id, video_source);
-  stream->AddTrack(video_track);
+  if (!AddProcessedVideoTrack(stream.get(), video_track_id, video_source)) {
+    error_code = static_cast<int>(ExceptionType::kLocalNotSupported);
+    return;
+  }
   media_stream_ = stream.get();
   media_stream_->AddRef();
 }
 void LocalStream::Close() {
+  ClearVideoProcessors();
+  ClearAudioTrackProcessing();
+  DetachAudioPlayer();
   RTC_CHECK(media_stream_);
   DetachVideoRenderer();
   for (auto const& audio_track : media_stream_->GetAudioTracks())
@@ -616,9 +755,7 @@ LocalStream::LocalStream(
         LocalDesktopCaptureTrackSource::Create(parameters, std::move(observer));
     if (video_device) {
       std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
-      webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
-          factory->CreateLocalVideoTrack(video_track_id, video_device.get());
-      stream->AddTrack(video_track);
+      AddProcessedVideoTrack(stream.get(), video_track_id, video_device.get());
     }
   }
   if (parameters->AudioEnabled()) {
@@ -653,10 +790,7 @@ LocalStream::LocalStream(
         LocalRawCaptureTrackSource::Create(parameters, std::move(framer));
     if (video_device) {
       std::string video_track_id("VideoTrack-" + webrtc::CreateRandomUuid());
-      webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
-          pcd_factory->CreateLocalVideoTrack(video_track_id,
-                                             video_device.get());
-      stream->AddTrack(video_track);
+      AddProcessedVideoTrack(stream.get(), video_track_id, video_device.get());
     }
   }
   if (parameters->AudioEnabled()) {
@@ -716,9 +850,9 @@ LocalStream::LocalStream(std::shared_ptr<EncodedAudioStreamProvider> provider,
   if (!stream || !track || !stream->AddTrack(track))
     return;
   if (video_source) {
-    auto video = factory->CreateLocalVideoTrack(
-        "VideoTrack-" + webrtc::CreateRandomUuid(), video_source);
-    if (!video || !stream->AddTrack(video))
+    if (!AddProcessedVideoTrack(stream.get(),
+                                "VideoTrack-" + webrtc::CreateRandomUuid(),
+                                video_source))
       return;
     has_video_ = true;
   }

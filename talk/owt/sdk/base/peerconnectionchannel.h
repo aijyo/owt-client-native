@@ -5,6 +5,7 @@
 #define WOOGEEN_BASE_PEERCONNECTIONCHANNEL_H_
 #include <vector>
 #include "talk/owt/sdk/base/encodedaudioreceiver.h"
+#include "talk/owt/sdk/base/encodedvideoframepipeline.h"
 // M151: sigslot was removed from WebRTC. The only use in talk/ was
 // inheriting sigslot::has_slots<> without connecting any signals.
 #include "webrtc/sdk/media_constraints.h"
@@ -32,6 +33,9 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
  protected:
   virtual ~PeerConnectionChannel();
   bool InitializePeerConnection();
+  void BindVideoSender(webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender,
+                       const std::string& stream_id,
+                       const std::shared_ptr<EncodedVideoProcessing>& stream);
   bool AddEncodedAudioTransceiver(
       webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
       const std::string& stream_id, const AudioCodecFormat& format);
@@ -98,6 +102,7 @@ class PeerConnectionChannel : public webrtc::PeerConnectionObserver,
   virtual void OnNetworksChanged();
   PeerConnectionChannelConfiguration configuration_;
   EncodedAudioReceiverRoutes encoded_audio_receivers_;
+  EncodedVideoRoutes encoded_video_routes_;
   // Use this data channel to send p2p messages.
   // Use a map if we need more than one data channels for a PeerConnection in
   // the future.

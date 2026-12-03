@@ -58,6 +58,15 @@ bool PeerConnectionChannel::InitializePeerConnection() {
   RTC_CHECK(peer_connection_);
   return true;
 }
+
+void PeerConnectionChannel::BindVideoSender(
+    webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender,
+    const std::string& stream_id,
+    const std::shared_ptr<EncodedVideoProcessing>& stream) {
+  encoded_video_routes_.SetSender(std::move(sender), stream_id, stream,
+                                  factory_->SignalingThread());
+}
+
 bool PeerConnectionChannel::AddEncodedAudioTransceiver(
     webrtc::scoped_refptr<webrtc::AudioTrackInterface> track,
     const std::string& stream_id, const AudioCodecFormat& format) {
@@ -329,11 +338,15 @@ void PeerConnectionChannel::OnAddTrack(
   for (const auto& stream : streams)
     ids.push_back(stream->id());
   encoded_audio_receivers_.Update(receiver, ids);
+  encoded_video_routes_.UpdateReceiver(receiver, ids,
+                                       factory_->SignalingThread());
 }
 
 void PeerConnectionChannel::OnRemoveTrack(
     webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver) {
   encoded_audio_receivers_.Update(receiver, {});
+  encoded_video_routes_.UpdateReceiver(receiver, {},
+                                       factory_->SignalingThread());
 }
 
 void PeerConnectionChannel::OnAddStream(

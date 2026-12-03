@@ -6,6 +6,7 @@
 
 #include <memory>
 #include "owt/base/audiocodecinterface.h"
+#include "owt/base/audioframeprocessorinterface.h"
 #include "owt/base/framegeneratorinterface.h"
 #if defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
 #include "owt/base/videodecoderinterface.h"
@@ -80,6 +81,12 @@ class OWT_EXPORT GlobalConfiguration {
   friend class MSDKVideoEncoder;
 
  public:
+  /// Configure synchronous audio processing for the native device path. The
+  /// SDK retains shared ownership of the registered processors. Pass an empty
+  /// set to clear; returns false once the first OWT factory snapshots its
+  /// configuration. The normal microphone and playback device remain usable.
+  static bool SetAudioProcessingHooks(const AudioProcessingHooks& hooks);
+
   /// Register a prototype before the first OWT peer connection factory is
   /// created. Each WebRTC encoder gets its own copy. Returns false for an
   /// invalid, duplicate or late registration.

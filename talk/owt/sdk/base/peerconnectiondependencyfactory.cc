@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 #include "talk/owt/sdk/base/customizedaudiodevicemodule.h"
+#include "talk/owt/sdk/base/audioprocessinghooks.h"
 #include "talk/owt/sdk/base/customizedaudiocodecfactory.h"
 #include "talk/owt/sdk/base/encodedvideoencoderfactory.h"
 #include "talk/owt/sdk/base/peerconnectiondependencyfactory.h"
@@ -281,13 +282,14 @@ void PeerConnectionDependencyFactory::
     }
   }
   auto audio_codecs = GetCustomizedAudioCodecRegistry().CreateFactories();
+  auto apm = GetAudioProcessingHookRegistry().CreateAudioProcessing(*env_);
 #if defined(WEBRTC_IOS)
   pc_factory_ = webrtc::CreatePeerConnectionFactory(
       network_thread.get(), worker_thread.get(), signaling_thread.get(), adm,
       std::move(audio_codecs.encoder),
       std::move(audio_codecs.decoder), std::move(encoder_factory),
       std::move(decoder_factory), /*audio_mixer=*/nullptr,
-      /*audio_processing=*/nullptr, /*audio_frame_processor=*/nullptr,
+      std::move(apm), /*audio_frame_processor=*/nullptr,
       std::move(field_trials));
 #elif defined(WEBRTC_WIN) || defined(WEBRTC_LINUX)
   pc_factory_ = webrtc::CreatePeerConnectionFactory(
@@ -295,7 +297,7 @@ void PeerConnectionDependencyFactory::
       std::move(audio_codecs.encoder),
       std::move(audio_codecs.decoder),
       std::move(encoder_factory), std::move(decoder_factory),
-      /*audio_mixer=*/nullptr, /*audio_processing=*/nullptr,
+      /*audio_mixer=*/nullptr, std::move(apm),
       /*audio_frame_processor=*/nullptr, std::move(field_trials));
 #else
 #error "Unsupported platform."
@@ -384,8 +386,12 @@ PeerConnectionDependencyFactory::CreateLocalAudioTrack(const std::string& id) {
       return pc_factory_->CreateAudioTrack(id, audio_source.get());
     });
   } else {
-    return pc_thread_->BlockingCall(
-        [this, &id] { return pc_factory_->CreateAudioTrack(id, nullptr); });
+    // Keep the default device and audio options. Each track needs its own
+    // source so its PCM processor can be changed after publication.
+    return pc_thread_->BlockingCall([this, &id] {
+      auto source = pc_factory_->CreateAudioSource(webrtc::AudioOptions());
+      return pc_factory_->CreateAudioTrack(id, source.get());
+    });
   }
 }
 

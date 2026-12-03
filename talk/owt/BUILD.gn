@@ -125,6 +125,12 @@ if (!is_ios) {
 }
 static_library("owt_sdk_base") {
   sources = [
+    "sdk/base/audiocapturebranch.cc",
+    "sdk/base/audiocapturebranch.h",
+    "sdk/base/audioprocessinghooks.cc",
+    "sdk/base/audioprocessinghooks.h",
+    "sdk/base/audiotrackprocessing.cc",
+    "sdk/base/audiotrackprocessing.h",
     "sdk/base/cameravideocapturer.cc",
     "sdk/base/cameravideocapturer.h",
     "sdk/base/clock.cc",
@@ -150,6 +156,8 @@ static_library("owt_sdk_base") {
     "sdk/base/encodedstreamproviderwrapper.h",
     "sdk/base/encodedvideoencoderfactory.cc",
     "sdk/base/encodedvideoencoderfactory.h",
+    "sdk/base/encodedvideoframepipeline.cc",
+    "sdk/base/encodedvideoframepipeline.h",
     "sdk/base/eventtrigger.h",
     "sdk/base/exception.cc",
     "sdk/base/functionalobserver.cc",
@@ -175,20 +183,25 @@ static_library("owt_sdk_base") {
     "sdk/base/sysinfo.h",
     "sdk/base/vcmcapturer.cc",
     "sdk/base/vcmcapturer.h",
+    "sdk/base/videotrackprocessing.cc",
+    "sdk/base/videotrackprocessing.h",
     "sdk/base/webrtcaudiorendererimpl.cc",
     "sdk/base/webrtcaudiorendererimpl.h",
     "sdk/include/cpp/owt/base/audiocodecinterface.h",
+    "sdk/include/cpp/owt/base/audioframeprocessorinterface.h",
     "sdk/include/cpp/owt/base/audioplayerinterface.h",
     "sdk/include/cpp/owt/base/clientconfiguration.h",
     "sdk/include/cpp/owt/base/connectionstats.h",
     "sdk/include/cpp/owt/base/deviceutils.h",
     "sdk/include/cpp/owt/base/encodedaudioframeobserver.h",
     "sdk/include/cpp/owt/base/encodedaudiostreamprovider.h",
+    "sdk/include/cpp/owt/base/encodedvideoframeprocessor.h",
     "sdk/include/cpp/owt/base/exception.h",
     "sdk/include/cpp/owt/base/framegeneratorinterface.h",
     "sdk/include/cpp/owt/base/localcamerastreamparameters.h",
     "sdk/include/cpp/owt/base/logging.h",
     "sdk/include/cpp/owt/base/stream.h",
+    "sdk/include/cpp/owt/base/videoframeprocessorinterface.h",
     "sdk/include/cpp/owt/base/videorendererinterface.h",
   ]
   if (is_win || is_linux) {
@@ -212,6 +225,8 @@ static_library("owt_sdk_base") {
     "//third_party/webrtc/api:create_peerconnection_factory",
     # M151: the libjingle_peerconnection_api umbrella is gone.
     "//third_party/webrtc/api:peer_connection_interface",
+    "//third_party/webrtc/api/audio:builtin_audio_processing_builder",
+    "//third_party/webrtc/api/audio:track_audio_processing",
     "//third_party/webrtc/api/audio_codecs:builtin_audio_decoder_factory",
     "//third_party/webrtc/api/audio_codecs:builtin_audio_encoder_factory",
     "//third_party/webrtc/api/task_queue:default_task_queue_factory",
@@ -224,6 +239,7 @@ static_library("owt_sdk_base") {
     "//third_party/webrtc/modules/audio_device:audio_device_impl",
     "//third_party/webrtc/modules/audio_processing",
     "//third_party/webrtc/modules/audio_processing:api",
+    "//third_party/webrtc/modules/audio_processing:audio_frame_proxies",
     "//third_party/webrtc/modules/desktop_capture:desktop_capture",
     "//third_party/webrtc/modules/video_capture:video_capture_module",
     # M151 removed the pc:libjingle_peerconnection umbrella; these are the
@@ -302,6 +318,11 @@ static_library("owt_sdk_base") {
         "avcodec.lib",
         "avutil.lib",
       ]
+      foreach(lib, [ "swresample.lib", "vpx.lib" ]) {
+        if (path_exists(owt_ffmpeg_root + "/lib/" + lib)) {
+          libs += [ lib ]
+        }
+      }
     } else {
       libs = [
         "avcodec",
@@ -430,11 +451,13 @@ static_library("owt_sdk_base") {
 
   if (owt_ffmpeg_root != "") {
     if (is_win) {
+      deps = [ "//third_party/webrtc/api/video_codecs:rtc_software_fallback_wrappers" ]
       sources += [
         "sdk/base/win/d3d11_video_decoder.cc",
         "sdk/base/win/d3d11_video_decoder.h",
         "sdk/base/win/ffmpeg_decoder_impl.cc",
         "sdk/base/win/ffmpeg_decoder_impl.h",
+        "sdk/base/win/ffmpegframebuffer.h",
       ]
     }
     defines += [ "OWT_USE_FFMPEG" ]
@@ -662,10 +685,14 @@ if (owt_include_tests) {
   test("owt_unittests") {
     testonly = true
     sources = [
+      "sdk/base/audiocapturebranch_unittest.cc",
       "sdk/base/audioformat_signaling_unittest.cc",
+      "sdk/base/audioprocessinghooks_unittest.cc",
       "sdk/base/customizedaudiocodecfactory_unittest.cc",
       "sdk/base/encodedaudiosource_unittest.cc",
+      "sdk/base/encodedvideoframepipeline_unittest.cc",
       "sdk/base/mediautils_unittest.cc",
+      "sdk/base/videotrackprocessing_unittest.cc",
       # Runtime checks for the paths rewritten during the M151 port.
       "sdk/test/m151_port_smoketest.cc",
       "sdk/test/unittest_main.cc",
@@ -674,6 +701,9 @@ if (owt_include_tests) {
       ":owt_sdk_base",
       "//testing/gmock",
       "//testing/gtest",
+      "//third_party/webrtc/api/environment:environment_factory",
+      "//third_party/webrtc/audio:audio",
+      "//third_party/webrtc/call:audio_sender_interface",
     ]
 
     include_dirs = [
@@ -684,6 +714,7 @@ if (owt_include_tests) {
     if (is_win) {
       sources += [
         "sdk/p2p/tests/encoded_audio_loopback_unittest.cc",
+        "sdk/p2p/tests/encoded_video_loopback_unittest.cc",
         "sdk/p2p/tests/fake_signaling_channel.cc",
       ]
       deps += [ ":owt_sdk_p2p" ]

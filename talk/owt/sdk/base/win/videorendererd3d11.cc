@@ -78,51 +78,28 @@ void WebrtcVideoRendererD3D11Impl::OnFrame(
   int window_width = rect.right - rect.left;
   int window_height = rect.bottom - rect.top;
 
-  if (video_frame.video_frame_buffer()->type() ==
-      webrtc::VideoFrameBuffer::Type::kNative) {
-    D3D11ImageHandle* native_handle = reinterpret_cast<D3D11ImageHandle*>(
-        reinterpret_cast<owt::base::NativeHandleBuffer*>(
-            video_frame.video_frame_buffer().get())
-            ->native_handle());
-
-    if (native_handle == nullptr) {
-      RTC_LOG(LS_ERROR) << "Invalid video buffer handle.";
+  const auto buffer = video_frame.video_frame_buffer();
+  if (buffer->type() == webrtc::VideoFrameBuffer::Type::kNative) {
+    auto* msdk = static_cast<D3D11ImageHandle*>(NativeHandleBuffer::Find(
+        buffer.get(), NativeHandleBuffer::Layout::kD3D11Image));
+    if (msdk && msdk->texture_array_index <= 0) {
+      if (dxgi_factory_ && msdk->d3d11_device && msdk->texture)
+        RenderNativeHandleFrame(msdk->d3d11_device, msdk->texture, width,
+                                height);
       return;
     }
-
-    ID3D11Device* render_device = native_handle->d3d11_device;
-
-    // TODO(johny): Revisit this when capture/encode zero-copy is enabled.
-    // the D3D11 device may not be shared by capturer.
-    if (!render_device) {
-      RTC_LOG(LS_ERROR) << "Invalid d3d11 device passed.";
-      return;
-    }
-
-    HRESULT hr = S_OK;
-    ID3D11Texture2D* texture = native_handle->texture;
-
-    // Validate window
-    if (wnd_ && dxgi_factory_ && IsWindow(wnd_) && texture) {
-      hr = S_OK;
-    } else {
-      RTC_LOG(LS_ERROR) << "Invalid window or texture.";
-      return;
-    }
-
-    RenderNativeHandleFrame(video_frame);
-  } else {  // I420 frame passed.
-    // First scale down to target window size.
-    webrtc::VideoFrame new_frame(video_frame);
-    webrtc::scoped_refptr<webrtc::I420Buffer> scaled_buffer =
-        I420Buffer::Create(window_width, window_height);
-    auto i420_buffer = video_frame.video_frame_buffer()->ToI420();
-    scaled_buffer->ScaleFrom(*i420_buffer);
-    new_frame.set_video_frame_buffer(scaled_buffer);
-
-    RenderI420Frame_DX11(new_frame);
   }
-  return;
+  // FFmpeg D3D11VA has a different layout and may refer to a nonzero
+  // texture-array slice. Its ToI420 maps the matching slice on the source
+  // device.
+  auto i420 = buffer->ToI420();
+  if (!i420 || window_width <= 0 || window_height <= 0)
+    return;
+  auto scaled = webrtc::I420Buffer::Create(window_width, window_height);
+  scaled->ScaleFrom(*i420);
+  auto frame = video_frame;
+  frame.set_video_frame_buffer(scaled);
+  RenderI420Frame_DX11(frame);
 }
 
 bool WebrtcVideoRendererD3D11Impl::InitD3D11(int width, int height) {
@@ -255,33 +232,17 @@ bool WebrtcVideoRendererD3D11Impl::InitSwapChain(int width,
 }
 
 void WebrtcVideoRendererD3D11Impl::RenderNativeHandleFrame(
-    const webrtc::VideoFrame& video_frame) {
-  D3D11ImageHandle* native_handle = reinterpret_cast<D3D11ImageHandle*>(
-      reinterpret_cast<owt::base::NativeHandleBuffer*>(
-          video_frame.video_frame_buffer().get())
-          ->native_handle());
-
-  if (native_handle == nullptr)
-    return;
-
-  ID3D11Device* render_device = native_handle->d3d11_device;
-
-  if (!render_device) {
-    RTC_LOG(LS_ERROR) << "Decoder passed an invalid d3d11 device.";
-    return;
-  }
-
-  d3d11_device_ = render_device;
-  d3d11_texture_ = native_handle->texture;
-
-  if (d3d11_texture_ == nullptr)
-    return;
-
+    ID3D11Device* device,
+    ID3D11Texture2D* texture,
+    int width,
+    int height) {
+  d3d11_device_ = device;
+  d3d11_texture_ = texture;
   d3d11_device_->GetImmediateContext(&d3d11_device_context_);
   if (d3d11_device_context_ == nullptr)
     return;
 
-  RenderNV12DXGIMPO(video_frame.width(), video_frame.height());
+  RenderNV12DXGIMPO(width, height);
 }
 
 void WebrtcVideoRendererD3D11Impl::RenderNV12DXGIMPO(int width, int height) {

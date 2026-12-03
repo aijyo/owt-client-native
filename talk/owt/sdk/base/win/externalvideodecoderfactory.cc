@@ -14,6 +14,7 @@
 #include "modules/video_coding/codecs/vp9/include/vp9.h"
 #include "talk/owt/sdk/base/codecutils.h"
 #ifdef OWT_USE_FFMPEG
+#include "api/video_codecs/video_decoder_software_fallback_wrapper.h"
 #include "talk/owt/sdk/base/win/d3d11_video_decoder.h"
 #include "talk/owt/sdk/base/win/ffmpeg_decoder_impl.h"
 #endif
@@ -27,6 +28,7 @@ namespace owt {
 namespace base {
 
 ExternalVideoDecoderFactory::ExternalVideoDecoderFactory(ID3D11Device* d3d11_device_external) {
+  external_device_ = d3d11_device_external;
   // M151: read GlobalConfiguration directly instead of going through a WebRTC
   // field trial. The value originates in GlobalConfiguration and was only
   // formatted into the "OWT-RangeExtension" trial string so it could be read
@@ -74,7 +76,6 @@ ExternalVideoDecoderFactory::ExternalVideoDecoderFactory(ID3D11Device* d3d11_dev
       supported_codec_types_.push_back(webrtc::kVideoCodecH265);
     }
 #endif
-    external_device_ = d3d11_device_external;
   }
 }
 
@@ -105,6 +106,16 @@ std::unique_ptr<webrtc::VideoDecoder> ExternalVideoDecoderFactory::Create(
     }
 #endif
   }
+#if defined(OWT_USE_FFMPEG) && defined(WEBRTC_USE_H265)
+  if (absl::EqualsIgnoreCase(format.name, webrtc::kH265CodecName)) {
+    auto software = std::make_unique<FFMpegDecoderImpl>();
+    if (range_extension_enabled_ || !h265_hw)
+      return software;
+    return webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
+        env, std::move(software),
+        std::make_unique<D3D11VideoDecoder>(external_device_));
+  }
+#endif
   if (absl::EqualsIgnoreCase(format.name, webrtc::kVp9CodecName) && !vp9_hw) {
     return webrtc::VP9Decoder::Create();
   } else if (absl::EqualsIgnoreCase(format.name, webrtc::kVp8CodecName) &&
@@ -124,13 +135,7 @@ std::unique_ptr<webrtc::VideoDecoder> ExternalVideoDecoderFactory::Create(
   }
   if (vp8_hw || vp9_hw || h264_hw || h265_hw || av1_hw) {
 #if defined(OWT_USE_FFMPEG)
-    if (range_extension_enabled_) {
-      return std::make_unique<FFMpegDecoderImpl>();
-    } else {
-      // M151: cricket::VideoCodec no longer exists, and Create() never read it
-      // -- it now takes the SdpVideoFormat we already have.
-      return owt::base::D3D11VideoDecoder::Create(format);
-    }
+    return std::make_unique<D3D11VideoDecoder>(external_device_);
 #endif
 #if defined(OWT_USE_MSDK)
     // NOTE: not compiled -- owt_msdk_header_root is unset (MediaSDK is deferred,
